@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { API_BASE } from "./api";
 import ClaimsQueue, { QUEUE_SEARCH_KEY } from "./screens/ClaimsQueue.jsx";
 import ClaimDetail from "./screens/ClaimDetail.jsx";
 
@@ -49,9 +48,7 @@ export default function App() {
             </span>
             <span>ClaimDesk</span>
           </span>
-          <span className="badge">Ops</span>
         </div>
-        <span className="port">localhost:3001</span>
       </header>
 
       {view.name === "queue" ? (
@@ -66,9 +63,7 @@ export default function App() {
         />
       )}
 
-      <footer>
-        Ops app · port 3001 · API {API_BASE}
-      </footer>
+      <footer>ClaimDesk</footer>
     </main>
   );
 }

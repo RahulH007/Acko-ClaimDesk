@@ -1,5 +1,6 @@
 """ClaimDesk FastAPI backend."""
 
+import json
 import logging
 import sqlite3
 from contextlib import asynccontextmanager
@@ -14,42 +15,52 @@ try:
         apply_claim_update,
         claim_exists,
         connect,
+        count_unread_notifications,
         decode_garage,
         decode_policy,
         fetch_all_garages,
         fetch_audit,
         fetch_claim,
+        fetch_customer_notifications,
         fetch_outbox,
         list_claims,
         fetch_claims_for_policy,
         fetch_garage,
         fetch_policy,
         init_db,
+        mark_all_notifications_read,
+        mark_notification_read,
         next_claim_id,
         reset_db,
         save_evaluated_claim,
     )
+    from .agent import run_agent
     from .engine import evaluate_claim
 except ImportError:  # allows `uvicorn main:app` from inside backend/
     from database import (
         apply_claim_update,
         claim_exists,
         connect,
+        count_unread_notifications,
         decode_garage,
         decode_policy,
         fetch_all_garages,
         fetch_audit,
         fetch_claim,
+        fetch_customer_notifications,
         fetch_outbox,
         list_claims,
         fetch_claims_for_policy,
         fetch_garage,
         fetch_policy,
         init_db,
+        mark_all_notifications_read,
+        mark_notification_read,
         next_claim_id,
         reset_db,
         save_evaluated_claim,
     )
+    from agent import run_agent
     from engine import evaluate_claim
 
 logger = logging.getLogger("uvicorn.error")
@@ -545,6 +556,66 @@ def preview_claim(claim: dict):
     return result
 
 
+@app.post("/api/agent/chat")
+def agent_chat(body: dict):
+    """Run one claim-filing assistant turn for the customer app.
+
+    ``confirmed`` must be the literal JSON boolean true, set only when the
+    customer pressed Confirm. The agent files only through file_claim, only
+    after lookup_policy has succeeded, and the hard rules live in agent.py.
+    """
+    messages = body.get("messages")
+    if not isinstance(messages, list) or not messages:
+        raise HTTPException(
+            status_code=400, detail="messages must be a non-empty list."
+        )
+
+    draft = body.get("draft")
+    if draft is not None and not isinstance(draft, dict):
+        raise HTTPException(status_code=400, detail="draft must be an object.")
+
+    confirmed = body.get("confirmed") is True
+    if confirmed and not draft:
+        raise HTTPException(
+            status_code=400,
+            detail="draft is required when confirmed is true.",
+        )
+
+    try:
+        result = run_agent(messages, confirmed=confirmed, draft=draft)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception:
+        logger.exception("Claim-filing assistant failed")
+        raise HTTPException(
+            status_code=500,
+            detail="The assistant could not run that request. Please try again.",
+        )
+
+    tool_calls = result.get("tool_log") or []
+    for call in tool_calls:
+        logger.info(
+            "agent tool call name=%s input=%s output=%s",
+            call.get("name"),
+            json.dumps(call.get("input"), ensure_ascii=False, default=str),
+            json.dumps(call.get("output"), ensure_ascii=False, default=str),
+        )
+
+    # The assistant returns a draft when it is waiting for confirmation.
+    # Otherwise keep the draft the customer app sent in.
+    pending_draft = result.get("draft")
+    if not isinstance(pending_draft, dict):
+        pending_draft = draft
+
+    return {
+        "reply": result["reply"],
+        "draft": pending_draft,
+        "tool_calls": tool_calls,
+        "needs_confirmation": result["status"] == "needs_confirmation",
+        "filed_claim": result.get("claim"),
+    }
+
+
 @app.get("/api/claims")
 def get_claims():
     now = _now_naive()
@@ -657,6 +728,87 @@ def track_claim(claim_id: str, policy_no: str = ""):
             if message.get("recipient") == "customer"
         ],
     }
+
+
+ACTION_NOTIFICATION_TEMPLATES = {"DOCS_MISSING", "REMINDER", "NCB_ADVISORY"}
+
+
+def _require_policy(policy_no: str) -> str:
+    normalized = str(policy_no or "").strip().upper()
+    if not normalized or fetch_policy(normalized) is None:
+        raise HTTPException(status_code=404, detail="We couldn't find that policy.")
+    return normalized
+
+
+def _notification_view(row: dict) -> dict:
+    return {
+        "id": row["id"],
+        "claim_id": row["claim_id"],
+        "claim_type": row["claim_type"],
+        "claim_status": row["claim_status"],
+        "at": row["at"],
+        "template": row["template"],
+        "message": row["message"],
+        "read": row.get("read_at") is not None,
+        "read_at": row.get("read_at"),
+    }
+
+
+@app.get("/api/customer/notifications")
+def customer_notifications(
+    policy_no: str = "",
+    filter: str = "all",
+    claim_id: str = "",
+):
+    """Every customer message on a policy, with a read flag."""
+    policy_no = _require_policy(policy_no)
+    rows = fetch_customer_notifications(policy_no)
+    unread_count = sum(1 for row in rows if row.get("read_at") is None)
+
+    selected = rows
+    if claim_id:
+        selected = [row for row in selected if row["claim_id"] == claim_id]
+    wanted = str(filter or "all").strip().lower()
+    if wanted == "unread":
+        selected = [row for row in selected if row.get("read_at") is None]
+    elif wanted == "action":
+        selected = [
+            row
+            for row in selected
+            if row.get("template") in ACTION_NOTIFICATION_TEMPLATES
+        ]
+
+    return {
+        "notifications": [_notification_view(row) for row in selected],
+        "unread_count": unread_count,
+    }
+
+
+@app.get("/api/customer/notifications/unread-count")
+def customer_notifications_unread_count(policy_no: str = ""):
+    policy_no = _require_policy(policy_no)
+    return {"unread_count": count_unread_notifications(policy_no)}
+
+
+@app.post("/api/customer/notifications/{notification_id}/read")
+def read_notification(notification_id: int, body: dict):
+    policy_no = _require_policy(str(body.get("policy_no") or ""))
+    at = _now_ist()
+    if not mark_notification_read(notification_id, policy_no, at):
+        raise HTTPException(status_code=404, detail="We couldn't find that message.")
+    return {
+        "id": notification_id,
+        "read": True,
+        "read_at": at,
+        "unread_count": count_unread_notifications(policy_no),
+    }
+
+
+@app.post("/api/customer/notifications/read-all")
+def read_all_notifications(body: dict):
+    policy_no = _require_policy(str(body.get("policy_no") or ""))
+    updated = mark_all_notifications_read(policy_no, _now_ist())
+    return {"updated": updated, "unread_count": 0}
 
 
 @app.post("/api/claims/{claim_id}/status")

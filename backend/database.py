@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from datetime import datetime, timedelta
 from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parent
@@ -67,13 +68,15 @@ CREATE TABLE IF NOT EXISTS outbox (
     at TEXT NOT NULL,
     recipient TEXT NOT NULL,
     template TEXT NOT NULL,
-    message TEXT
+    message TEXT,
+    read_at TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_claims_policy_no ON claims (policy_no);
 CREATE INDEX IF NOT EXISTS idx_claims_status ON claims (status);
 CREATE INDEX IF NOT EXISTS idx_audit_log_claim_id ON audit_log (claim_id);
 CREATE INDEX IF NOT EXISTS idx_outbox_claim_id ON outbox (claim_id);
+CREATE INDEX IF NOT EXISTS idx_outbox_claim_recipient ON outbox (claim_id, recipient);
 """
 
 
@@ -83,12 +86,20 @@ def connect() -> sqlite3.Connection:
     return conn
 
 
+def _ensure_outbox_read_at(conn: sqlite3.Connection) -> None:
+    """Add the read flag to an outbox table created before notifications."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(outbox)")}
+    if "read_at" not in columns:
+        conn.execute("ALTER TABLE outbox ADD COLUMN read_at TEXT")
+
+
 def init_db() -> dict[str, int]:
     """Create tables, seeding them only when there are no claims."""
     conn = connect()
     try:
         with conn:
             conn.executescript(SCHEMA)
+            _ensure_outbox_read_at(conn)
             if _is_empty(conn, "claims"):
                 _seed_all(conn)
 
@@ -296,6 +307,7 @@ def _seed_all(conn: sqlite3.Connection) -> None:
     _seed_policies(conn)
     _seed_garages(conn)
     _seed_claims(conn)
+    _seed_outbox(conn)
 
 
 def _seed_policies(conn: sqlite3.Connection) -> None:
@@ -376,6 +388,176 @@ def _seed_claims(conn: sqlite3.Connection) -> None:
             )
             for c in claims
         ],
+    )
+
+
+# The seed data mirrors engine.REQUIRED_DOCUMENTS. Keep this map local so the
+# database layer does not depend on the engine.
+SEED_REQUIRED_DOCUMENTS = {
+    "accident": ["RC", "DRIVING_LICENCE", "REPAIR_ESTIMATE", "PHOTOS"],
+    "theft": ["RC", "DRIVING_LICENCE", "FIR", "BOTH_KEYS"],
+    "flood": ["RC", "PHOTOS", "REPAIR_ESTIMATE"],
+    "glass": ["RC", "PHOTOS", "REPAIR_ESTIMATE"],
+}
+
+SEED_DOCUMENT_LABELS = {
+    "RC": "registration certificate",
+    "DRIVING_LICENCE": "driving licence",
+    "REPAIR_ESTIMATE": "repair estimate",
+    "PHOTOS": "photos of the damage",
+    "FIR": "FIR copy",
+    "BOTH_KEYS": "both car keys",
+}
+
+
+def _shift_iso(value: str | None, **delta) -> str | None:
+    if not value:
+        return value
+    try:
+        return (
+            datetime.fromisoformat(value) + timedelta(**delta)
+        ).isoformat(timespec="seconds")
+    except ValueError:
+        return value
+
+
+def _seed_outbox(conn: sqlite3.Connection) -> None:
+    """Give seeded claims the messages a customer would have received.
+
+    Seed claims predate the outbox, so without this the inbox stays empty
+    until a new claim is filed. These messages are derived from the stored
+    status only: no approval, rejection or amount is invented.
+    """
+    claims = _load_json("seed_claims.json")["claims"]
+    policies = {
+        p["policy_no"]: p for p in _load_json("policies.json")["policies"]
+    }
+    rows: list[tuple] = []
+
+    for c in claims:
+        claim_id = c["claim_id"]
+        status = str(c.get("status") or "").upper()
+        reported_at = c.get("reported_at") or c.get("incident_date")
+        status_at = c.get("status_updated_at") or reported_at
+        missing = list(c.get("missing_documents") or [])
+        if not missing:
+            submitted = {
+                str(doc).upper() for doc in c.get("documents_submitted", [])
+            }
+            missing = [
+                doc
+                for doc in SEED_REQUIRED_DOCUMENTS.get(
+                    str(c.get("claim_type") or "").lower(), []
+                )
+                if doc not in submitted
+            ]
+        labels = ", ".join(
+            SEED_DOCUMENT_LABELS.get(doc, doc) for doc in missing
+        )
+
+        def add(template: str, message: str, at: str | None, read: bool = False):
+            rows.append(
+                (
+                    claim_id,
+                    at or status_at or reported_at,
+                    "customer",
+                    template,
+                    message,
+                    (at or status_at or reported_at) if read else None,
+                )
+            )
+
+        add(
+            "ACK",
+            f"We received claim {claim_id}. We'll keep you updated.",
+            reported_at,
+            read=True,
+        )
+
+        if status == "DOCS_PENDING":
+            if missing:
+                add(
+                    "DOCS_MISSING",
+                    f"Claim {claim_id} needs more documents: {labels}.",
+                    status_at,
+                )
+            else:
+                add(
+                    "DOCS_MISSING",
+                    f"Claim {claim_id} needs more documents.",
+                    status_at,
+                )
+            if c.get("reminders_sent"):
+                add(
+                    "REMINDER",
+                    f"Reminder: claim {claim_id} still needs these documents: "
+                    f"{labels or 'the documents we asked for'}.",
+                    c.get("last_reminder_at") or _shift_iso(status_at, days=1),
+                )
+        elif status == "FAST_TRACK_APPROVED":
+            amount = c.get("approved_amount_inr") or c.get("estimated_payable_inr") or 0
+            add(
+                "APPROVED",
+                f"Claim {claim_id} was approved for ₹{amount:,}.",
+                status_at,
+            )
+        elif status == "SETTLED":
+            amount = c.get("approved_amount_inr") or c.get("estimated_payable_inr") or 0
+            add(
+                "APPROVED",
+                f"Claim {claim_id} was approved for ₹{amount:,}.",
+                _shift_iso(status_at, days=-1),
+            )
+            add(
+                "SETTLED",
+                f"Claim {claim_id} is settled: ₹{amount:,} has been paid.",
+                status_at,
+            )
+        elif status == "REJECTED":
+            add(
+                "REJECTED",
+                f"Claim {claim_id} was not approved. Our claims team has "
+                "recorded the reason on your claim page.",
+                status_at,
+            )
+        elif status == "CUSTOMER_CONFIRMATION_PENDING":
+            policy = policies.get(c.get("policy_no")) or {}
+            payout = c.get("estimated_payable_inr") or 0
+            stake = int(
+                round(
+                    (policy.get("ncb_percent") or 0)
+                    * (policy.get("base_od_premium_inr") or 0)
+                    / 100
+                )
+            )
+            add(
+                "NCB_ADVISORY",
+                f"Claim {claim_id} has an estimated payout of ₹{payout:,}, "
+                f"which is less than the no-claim bonus at stake (₹{stake:,}). "
+                "Tell us whether you want to proceed.",
+                status_at,
+            )
+        elif status == "AUTO_CLOSED":
+            add(
+                "AUTO_CLOSED",
+                f"Claim {claim_id} is closed because we didn't receive the "
+                "documents we asked for. You can file a new claim if something "
+                "else happens.",
+                status_at,
+            )
+        elif status == "WITHDRAWN":
+            add(
+                "WITHDRAWN",
+                f"Claim {claim_id} is withdrawn. Your no-claim bonus is safe.",
+                status_at,
+            )
+
+    conn.executemany(
+        """
+        INSERT INTO outbox (claim_id, at, recipient, template, message, read_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        rows,
     )
 
 
@@ -466,6 +648,82 @@ def fetch_outbox(claim_id: str) -> list[dict]:
     return _fetch_all(
         "SELECT * FROM outbox WHERE claim_id = ? ORDER BY at, id", (claim_id,)
     )
+
+
+def fetch_customer_notifications(policy_no: str) -> list[dict]:
+    """Every customer-facing message on a policy, newest first."""
+    return _fetch_all(
+        """
+        SELECT o.id, o.claim_id, o.at, o.template, o.message, o.read_at,
+               c.claim_type, c.status AS claim_status
+        FROM outbox o
+        JOIN claims c ON c.claim_id = o.claim_id
+        WHERE c.policy_no = ? AND o.recipient = 'customer'
+        ORDER BY o.at DESC, o.id DESC
+        """,
+        (policy_no,),
+    )
+
+
+def count_unread_notifications(policy_no: str) -> int:
+    conn = connect()
+    try:
+        return int(
+            conn.execute(
+                """
+                SELECT COUNT(*)
+                FROM outbox o
+                JOIN claims c ON c.claim_id = o.claim_id
+                WHERE c.policy_no = ? AND o.recipient = 'customer'
+                  AND o.read_at IS NULL
+                """,
+                (policy_no,),
+            ).fetchone()[0]
+        )
+    finally:
+        conn.close()
+
+
+def mark_notification_read(notification_id: int, policy_no: str, at: str) -> bool:
+    conn = connect()
+    try:
+        with conn:
+            cursor = conn.execute(
+                """
+                UPDATE outbox
+                SET read_at = ?
+                WHERE id = ?
+                  AND recipient = 'customer'
+                  AND claim_id IN (
+                      SELECT claim_id FROM claims WHERE policy_no = ?
+                  )
+                """,
+                (at, notification_id, policy_no),
+            )
+        return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
+def mark_all_notifications_read(policy_no: str, at: str) -> int:
+    conn = connect()
+    try:
+        with conn:
+            cursor = conn.execute(
+                """
+                UPDATE outbox
+                SET read_at = ?
+                WHERE read_at IS NULL
+                  AND recipient = 'customer'
+                  AND claim_id IN (
+                      SELECT claim_id FROM claims WHERE policy_no = ?
+                  )
+                """,
+                (at, policy_no),
+            )
+        return cursor.rowcount
+    finally:
+        conn.close()
 
 
 def apply_claim_update(

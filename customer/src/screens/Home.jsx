@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+import { API_BASE } from "../api";
 import {
   claimTypeLabel,
   formatDate,
@@ -5,26 +7,67 @@ import {
   statusCopy,
 } from "../claimCopy";
 
+function BellIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="18"
+      height="18"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+      <path d="M13.7 21a2 2 0 0 1-3.4 0" />
+    </svg>
+  );
+}
+
 export default function Home({
   policy,
   claims,
   onFindAnother,
   onFileClaim,
   onTrackClaim,
+  onOpenInbox,
+  onOpenAssistant,
 }) {
   const vehicle = policy.vehicle || {};
+  const [unread, setUnread] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const query = new URLSearchParams({ policy_no: policy.policy_no });
+        const response = await fetch(
+          `${API_BASE}/api/customer/notifications/unread-count?${query}`
+        );
+        if (!response.ok) return;
+        const body = await response.json();
+        if (!cancelled) setUnread(body.unread_count || 0);
+      } catch {
+        // The inbox is still reachable if this light count call fails.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [policy.policy_no]);
 
   return (
     <>
-      <header className="topbar">
-        <div>
+      <header className="topbar home-topbar">
+        <div className="home-brand">
           <span className="brand">
             <span className="brand-logo">
               <img src="/acko-logo.svg" alt="ACKO" />
             </span>
             <span>ClaimDesk</span>
           </span>
-          <span className="badge">Customer</span>
         </div>
         <nav className="topnav" aria-label="Primary">
           <span className="nav-link current" aria-current="page">
@@ -39,13 +82,38 @@ export default function Home({
           >
             Claims
           </button>
-          <button type="button" className="nav-link" onClick={onFindAnother}>
-            Change policy
+          <button
+            type="button"
+            className="nav-link inbox-link"
+            onClick={onOpenInbox}
+            aria-label={unread > 0 ? `Inbox, ${unread} unread` : "Inbox"}
+          >
+            <BellIcon />
+            <span className="inbox-link-label">Inbox</span>
+            {unread > 0 && (
+              <span className="inbox-badge" aria-hidden="true">
+                {unread > 9 ? "9+" : unread}
+              </span>
+            )}
           </button>
-          <button type="button" className="primary compact" onClick={onFileClaim}>
+          <button type="button" className="nav-link" onClick={onFileClaim}>
             New claim
           </button>
+          <button
+            type="button"
+            className="nav-link"
+            onClick={onOpenAssistant}
+          >
+            Assistant
+          </button>
         </nav>
+        <button
+          type="button"
+          className="primary compact home-logout"
+          onClick={onFindAnother}
+        >
+          Log out
+        </button>
       </header>
 
       <div className="home-hero">
@@ -58,7 +126,10 @@ export default function Home({
             or track one already in progress.
           </p>
           <div className="hero-actions">
-            <button type="button" className="primary" onClick={onFileClaim}>
+            <button type="button" className="primary" onClick={onOpenAssistant}>
+              Describe what happened
+            </button>
+            <button type="button" className="secondary" onClick={onFileClaim}>
               Start a claim
             </button>
             <button

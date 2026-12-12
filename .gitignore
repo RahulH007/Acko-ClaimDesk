@@ -6,3 +6,7 @@ Notepad.md
 claimdesk.db
 __pycache__/
 Docs/
+.env
+.env.*
+!.env.example
+design.md

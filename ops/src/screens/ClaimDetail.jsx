@@ -164,7 +164,7 @@ export default function ClaimDetail({ claimId, onBack }) {
           state: "error",
           claim: null,
           error:
-            "Couldn't reach the claim service. Make sure the backend is running on port 8000.",
+            "Couldn't reach the claim service. Please try again in a moment.",
         });
       }
     },
@@ -649,14 +649,23 @@ export default function ClaimDetail({ claimId, onBack }) {
         )}
 
         <div className="breakdown-totals">
-          <div>
-            <span>Gross estimate</span>
-            <strong>{formatInr(breakdown.gross_inr)}</strong>
-          </div>
-          <div>
-            <span>Depreciation</span>
-            <strong>− {formatInr(breakdown.depreciation_inr)}</strong>
-          </div>
+          {breakdown.claim_type === "theft" ? (
+            <div>
+              <span>IDV</span>
+              <strong>{formatInr(breakdown.idv_inr)}</strong>
+            </div>
+          ) : (
+            <>
+              <div>
+                <span>Gross estimate</span>
+                <strong>{formatInr(breakdown.gross_inr)}</strong>
+              </div>
+              <div>
+                <span>Depreciation</span>
+                <strong>− {formatInr(breakdown.depreciation_inr)}</strong>
+              </div>
+            </>
+          )}
           <div>
             <span>Deductible</span>
             <strong>− {formatInr(breakdown.deductible_inr)}</strong>

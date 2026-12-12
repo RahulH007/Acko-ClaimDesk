@@ -5,21 +5,9 @@ import {
   documentCopy,
   formatDate,
   formatInr,
+  formatTimestamp,
   statusCopy,
 } from "../claimCopy";
-
-function formatTimestamp(value) {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString("en-IN", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
-}
 
 function buildTimeline(claim, status) {
   const events = [];
@@ -56,7 +44,7 @@ function buildTimeline(claim, status) {
   );
 }
 
-export default function TrackClaim({ claimId, policy, onBack }) {
+export default function TrackClaim({ claimId, policy, onBack, onOpenInbox }) {
   const [state, setState] = useState({
     state: "loading",
     data: null,
@@ -104,7 +92,7 @@ export default function TrackClaim({ claimId, policy, onBack }) {
           state: "error",
           data: null,
           error:
-            "We couldn't reach the claims service. Make sure the backend is running on port 8000.",
+            "We couldn't reach ClaimDesk. Please try again in a moment.",
         });
       }
     },
@@ -201,7 +189,6 @@ export default function TrackClaim({ claimId, policy, onBack }) {
               </span>
               <span>ClaimDesk</span>
             </span>
-            <span className="badge">Customer</span>
           </div>
           <button type="button" className="link-button" onClick={onBack}>
             Back to my claims
@@ -225,7 +212,6 @@ export default function TrackClaim({ claimId, policy, onBack }) {
               </span>
               <span>ClaimDesk</span>
             </span>
-            <span className="badge">Customer</span>
           </div>
           <button type="button" className="link-button" onClick={onBack}>
             Back to my claims
@@ -272,7 +258,6 @@ export default function TrackClaim({ claimId, policy, onBack }) {
             </span>
             <span>ClaimDesk</span>
           </span>
-          <span className="badge">Customer</span>
         </div>
         <button type="button" className="link-button" onClick={onBack}>
           Back to my claims
@@ -487,7 +472,12 @@ export default function TrackClaim({ claimId, policy, onBack }) {
         </div>
 
         <section className="track-card track-section">
-          <h2>Messages we've sent you</h2>
+          <div className="track-card-head">
+            <h2>Messages we've sent you</h2>
+            <button type="button" className="link-button" onClick={onOpenInbox}>
+              View all updates
+            </button>
+          </div>
           {messages.length > 0 ? (
             <ul className="message-list">
               {messages.map((message, index) => (

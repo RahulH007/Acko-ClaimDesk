@@ -1,3 +1,22 @@
-
-12:19 pm - Started with the backend, more specifically Customer screen so that I get a concerte base first.
-
+ 1. 12:19 I started with the backend before any screens, so the customer and ops apps would both build on one shared base.
+  2. 12:30 I chose FastAPI with plain sqlite3  because the database is small (5 tables).
+  3. 12:38 I chose to keep the rules engine as pure functions in engine.py, separate from the API, so I can test it without a server and reuse it for the live estimate.
+  4. 12:50 I chose React  Vite for two separate apps (customer on 3000, ops on 3001) over one app with a toggle, because the brief asks for two apps and React makes the multi-step form easier.
+  5. 13:05 I chose to show the payout estimate live while the customer fills the form, using a preview endpoint that saves nothing, because "know" before you file" is my bet.
+  6. 13:15 I chose to let ops make only a few status moves (for example Manual review → Approved / Rejected / Docs pending) and to require a written reason for every rejection, because a wrong rejection hurts the customer most.
+  7. 13:40 I assumed a total-loss claim is paid from the repair estimate (capped at IDV), not IDV minus ₹1,000, because the payout rule only spells that out for theft.
+  8. 15:50 I added one policy-scoped customer inbox instead of repeating messages on every claim screen, because the outbox already stored every customer message and people want one place to see what ACKO sent them.
+  9. 15:55 I kept read state on the message row (not on the browser or a user account), because this build has no login and the demo only needs one shared customer view.
+  10. 16:05 I backfilled seed messages from each demo claim's stored status rather than inventing approvals or rejections, so the inbox has realistic unread updates without changing any claim outcome.
+  11. 15:01 I added an assumption to the product note after the 11:30 freeze by mistake ("all customers making claims are already in the database"); it should have been a decision-log line, so I'm recording it here instead of rewriting history.
+  12. 15:30 I chose the browser's built-in history API over React Router to give every screen its own URL, because it needed no new library and only touched App.jsx, which was safe this close to the code freeze.
+  13. 15:35 I chose to keep the ops queue filters and sort in the URL (e.g. /?needs=1&sort=payout_high), so an ops person keeps their place after opening a claim, pressing Back or refreshing.
+  14. 16:10 I chose my own small agent loop (max 6 model turns, 12 tool calls) over a framework, because every tool call is easy to log and show in the UI, and I can enforce the safety rules in code.
+  15. 16:15 I chose to block file_claim in code unless the customer pressed Confirm, and to require lookup_policy (policy + registration) before any other tool, instead of trusting the prompt, so the model can never file or reveal a policy on its own.
+  16. 16:20 I chose vultr/glm-5.3-flash as the default agent model over the larger models to stay inside the $20 budget, with AGENT_MODEL configurable; the API key lives in backend/.env, which is gitignored.
+  17. 16:40 I chose to show every tool call under the assistant reply (name, input, result, including blocked or skipped calls) instead of hiding them behind a "thinking" spinner, because the brief asks for a visible trace and the customer needs to see what was checked.
+  18. 16:45 I chose to keep the draft in the customer app's state and resend it with confirmed: true, and to have the backend inject that exact draft into the model conversation, so the claim filed is the same one the customer reviewed, not a re-guessed draft.
+  19. 16:50 I chose to compute the card's payout by posting the draft to the existing /api/claims/preview endpoint instead of adding a new agent tool or duplicating engine logic, so the number on the card is the engine's number.
+  20. 16:55 I chose to show the declarations on the draft card after a live run set "driver had a valid licence" to false for an unoccupied parked car and produced a ₹0 payout; the customer can now catch a bad declaration in the card before confirming.
+  21. 17:00 I chose to keep the normal claim form as the fallback and link it from the assistant header and footer, so the assistant failing or the API key being absent never blocks a customer from filing.
+  22. 17:20 I chose to override the model's file_claim arguments with the reviewed draft in code, not only in the prompt, so pressing Confirm always files exactly what the customer saw.

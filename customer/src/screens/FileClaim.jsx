@@ -155,7 +155,7 @@ export default function FileClaim({ policy, onCancel, onFiled }) {
           ...current,
           state: "error",
           error:
-            "We couldn't update the estimate. Make sure the backend is running on port 8000.",
+            "We couldn't update the estimate. Please try again in a moment.",
         }));
       }
     }, 350);
@@ -308,7 +308,7 @@ export default function FileClaim({ policy, onCancel, onFiled }) {
       });
     } catch {
       setError(
-        "We couldn't reach the claims service. Make sure the backend is running on port 8000."
+        "We couldn't reach ClaimDesk. Please try again in a moment."
       );
     } finally {
       setSubmitting(false);
@@ -325,7 +325,6 @@ export default function FileClaim({ policy, onCancel, onFiled }) {
             </span>
             <span>ClaimDesk</span>
           </span>
-          <span className="badge">Customer</span>
         </div>
         <button type="button" className="link-button" onClick={onCancel}>
           Cancel

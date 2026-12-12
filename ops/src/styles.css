@@ -116,12 +116,6 @@ h3 {
   letter-spacing: 0.07em;
 }
 
-.port {
-  color: var(--muted);
-  font-size: 0.8rem;
-  font-family: "SFMono-Regular", Consolas, monospace;
-}
-
 .board {
   background: var(--white);
   border: 1px solid var(--white);

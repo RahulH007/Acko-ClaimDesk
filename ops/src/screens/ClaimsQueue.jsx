@@ -126,7 +126,7 @@ export default function ClaimsQueue({ onOpenClaim }) {
           state: "error",
           claims: [],
           error:
-            "Couldn't reach the claim service. Make sure the backend is running on port 8000.",
+            "Couldn't reach the claim service. Please try again in a moment.",
           syncedAt: "",
         });
       }
@@ -206,7 +206,7 @@ export default function ClaimsQueue({ onOpenClaim }) {
               ? `${needsActionCount} need action · synced ${data.syncedAt}`
               : data.state === "loading"
                 ? "Loading from the claim service"
-                : "Backend not reachable on port 8000"}
+                : "Claim service unavailable"}
           </span>
         </div>
       </div>

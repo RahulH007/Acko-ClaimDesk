@@ -1,21 +1,31 @@
 import { useEffect, useState } from "react";
 import { API_BASE } from "./api";
+import Assistant from "./screens/Assistant.jsx";
 import FindPolicy from "./screens/FindPolicy.jsx";
 import Home from "./screens/Home.jsx";
 import FileClaim from "./screens/FileClaim.jsx";
+import Inbox from "./screens/Inbox.jsx";
 import TrackClaim from "./screens/TrackClaim.jsx";
 
 // Each screen has its own URL so the browser's Back button, refresh and
 // shared links work:
 //   /                 find your policy (or home, once found)
 //   /home             your car and claims
-//   /claims/new       file a claim
+//   /assistant        describe what happened and file with the assistant
+//   /claims/new       file a claim with the form
 //   /claims/CL-0112   track a claim
+//   /notifications    every message about your claims
 const SESSION_KEY = "claimdesk.customer";
 
 function routeFromPath(pathname) {
+  if (pathname === "/assistant" || pathname === "/assistant/") {
+    return { name: "assistant", claimId: null };
+  }
   if (pathname === "/claims/new" || pathname === "/claims/new/") {
     return { name: "file", claimId: null };
+  }
+  if (pathname === "/notifications" || pathname === "/notifications/") {
+    return { name: "inbox", claimId: null };
   }
   const match = pathname.match(/^\/claims\/([^/]+)\/?$/);
   if (match) {
@@ -25,7 +35,9 @@ function routeFromPath(pathname) {
 }
 
 function pathFromRoute(route) {
+  if (route.name === "assistant") return "/assistant";
   if (route.name === "file") return "/claims/new";
+  if (route.name === "inbox") return "/notifications";
   if (route.name === "track") return `/claims/${encodeURIComponent(route.claimId)}`;
   return "/home";
 }
@@ -130,6 +142,19 @@ export default function App() {
     navigate({ name: "track", claimId: claim.claim_id }, { replace: true });
   }
 
+  function handleAssistantFiled(claim) {
+    setAccount((current) => {
+      if (!current) return current;
+      const alreadyThere = current.claims.some(
+        (item) => item.claim_id === claim.claim_id
+      );
+      return {
+        ...current,
+        claims: alreadyThere ? current.claims : [claim, ...current.claims],
+      };
+    });
+  }
+
   const goHome = () => navigate({ name: "home", claimId: null });
 
   return (
@@ -149,6 +174,28 @@ export default function App() {
           onFindAnother={handleFindAnother}
           onFileClaim={() => navigate({ name: "file", claimId: null })}
           onTrackClaim={(claimId) => navigate({ name: "track", claimId })}
+          onOpenInbox={() => navigate({ name: "inbox", claimId: null })}
+          onOpenAssistant={() =>
+            navigate({ name: "assistant", claimId: null })
+          }
+        />
+      )}
+
+      {account && route.name === "assistant" && (
+        <Assistant
+          policy={account.policy}
+          onBack={goHome}
+          onUseForm={() => navigate({ name: "file", claimId: null })}
+          onClaimFiled={handleAssistantFiled}
+          onTrackClaim={(claimId) => navigate({ name: "track", claimId })}
+        />
+      )}
+
+      {account && route.name === "inbox" && (
+        <Inbox
+          policy={account.policy}
+          onBack={goHome}
+          onTrackClaim={(claimId) => navigate({ name: "track", claimId })}
         />
       )}
 
@@ -166,10 +213,11 @@ export default function App() {
           claimId={route.claimId}
           policy={account.policy}
           onBack={goHome}
+          onOpenInbox={() => navigate({ name: "inbox", claimId: null })}
         />
       )}
 
-      <footer>Customer app · port 3000 · ClaimDesk</footer>
+      <footer>ClaimDesk</footer>
     </main>
   );
 }

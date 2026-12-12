@@ -49,7 +49,7 @@ export default function FindPolicy({ onFound }) {
       onFound({ policy: body.policy, claims: body.claims || [] });
     } catch {
       setError(
-        "We couldn't reach the claims service. Make sure the backend is running on port 8000."
+        "We couldn't reach ClaimDesk. Please try again in a moment."
       );
     } finally {
       setBusy(false);
@@ -72,7 +72,6 @@ export default function FindPolicy({ onFound }) {
             </span>
             <span>ClaimDesk</span>
           </span>
-          <span className="badge">Customer</span>
         </div>
       </header>
 

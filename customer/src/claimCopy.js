@@ -159,6 +159,19 @@ export function formatDate(value) {
   });
 }
 
+export function formatTimestamp(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
 export function formatInr(value) {
   if (value === null || value === undefined || value === "") return "—";
   return `₹${Number(value).toLocaleString("en-IN")}`;
