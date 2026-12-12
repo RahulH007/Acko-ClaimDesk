@@ -377,3 +377,142 @@ def _seed_claims(conn: sqlite3.Connection) -> None:
             for c in claims
         ],
     )
+
+
+# --- Read/update helpers for the customer and ops apps -----------------------
+
+CLAIM_JSON_FIELDS = ("declarations", "documents_submitted", "estimate", "flags", "missing_documents")
+
+
+def _decode_claim(row: dict) -> dict:
+    claim = dict(row)
+    for field in CLAIM_JSON_FIELDS:
+        value = claim.get(field)
+        if isinstance(value, str):
+            try:
+                claim[field] = json.loads(value)
+            except ValueError:
+                claim[field] = [] if field != "declarations" else {}
+        elif value is None:
+            claim[field] = {} if field == "declarations" else []
+    reason = claim.get("decision_reason")
+    claim["reasons"] = reason.split("\n") if reason else []
+    return claim
+
+
+def decode_policy(policy: dict | None) -> dict | None:
+    if policy is None:
+        return None
+    policy = dict(policy)
+    if isinstance(policy.get("vehicle"), str):
+        policy["vehicle"] = json.loads(policy["vehicle"])
+    policy["zero_dep_addon"] = bool(policy.get("zero_dep_addon"))
+    return policy
+
+
+def decode_garage(garage: dict | None) -> dict | None:
+    if garage is None:
+        return None
+    garage = dict(garage)
+    garage["network"] = bool(garage.get("network"))
+    return garage
+
+
+def fetch_all_garages() -> list[dict]:
+    conn = connect()
+    try:
+        rows = conn.execute("SELECT * FROM garages ORDER BY city, name").fetchall()
+        return [decode_garage(dict(r)) for r in rows]
+    finally:
+        conn.close()
+
+
+def fetch_claim(claim_id: str) -> dict | None:
+    row = _fetch_one("SELECT * FROM claims WHERE claim_id = ?", (claim_id,))
+    return _decode_claim(row) if row else None
+
+
+def list_claims() -> list[dict]:
+    """Every claim joined with the policy holder, vehicle and garage."""
+    conn = connect()
+    try:
+        rows = conn.execute(
+            """
+            SELECT c.*, p.holder_first_name, p.city AS policy_city, p.vehicle,
+                   g.name AS garage_name, g.network AS garage_network
+            FROM claims c
+            LEFT JOIN policies p ON p.policy_no = c.policy_no
+            LEFT JOIN garages g ON g.garage_id = c.garage_id
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+    claims = []
+    for row in rows:
+        claim = _decode_claim(dict(row))
+        claim["vehicle"] = json.loads(claim["vehicle"]) if claim.get("vehicle") else {}
+        claim["garage_network"] = bool(claim.get("garage_network"))
+        claims.append(claim)
+    return claims
+
+
+def fetch_audit(claim_id: str) -> list[dict]:
+    return _fetch_all(
+        "SELECT * FROM audit_log WHERE claim_id = ? ORDER BY at, id", (claim_id,)
+    )
+
+
+def fetch_outbox(claim_id: str) -> list[dict]:
+    return _fetch_all(
+        "SELECT * FROM outbox WHERE claim_id = ? ORDER BY at, id", (claim_id,)
+    )
+
+
+def apply_claim_update(
+    claim_id: str,
+    *,
+    at: str,
+    actor: str,
+    fields: dict,
+    old_status: str | None,
+    new_status: str | None,
+    note: str | None,
+    outbox_messages: list[dict] = (),
+) -> None:
+    """Update claim columns, and write the audit row and outbox rows atomically."""
+    encoded = {
+        key: json.dumps(value) if key in CLAIM_JSON_FIELDS else value
+        for key, value in fields.items()
+    }
+    conn = connect()
+    try:
+        with conn:
+            if encoded:
+                assignments = ", ".join(f"{key} = ?" for key in encoded)
+                conn.execute(
+                    f"UPDATE claims SET {assignments} WHERE claim_id = ?",
+                    (*encoded.values(), claim_id),
+                )
+            conn.execute(
+                "INSERT INTO audit_log (claim_id, at, actor, old_status, new_status, note) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (claim_id, at, actor, old_status, new_status, note),
+            )
+            conn.executemany(
+                "INSERT INTO outbox (claim_id, at, recipient, template, message) "
+                "VALUES (?, ?, ?, ?, ?)",
+                [
+                    (claim_id, at, m["recipient"], m["template"], m["message"])
+                    for m in outbox_messages
+                ],
+            )
+    finally:
+        conn.close()
+
+
+def _fetch_all(query: str, params: tuple) -> list[dict]:
+    conn = connect()
+    try:
+        return [dict(r) for r in conn.execute(query, params).fetchall()]
+    finally:
+        conn.close()

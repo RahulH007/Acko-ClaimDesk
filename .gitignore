@@ -1,5 +1,8 @@
 venv/
 starter/
+node_modules/
+dist/
 Notepad.md
 claimdesk.db
 __pycache__/
+Docs/

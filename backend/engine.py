@@ -109,6 +109,7 @@ def evaluate_claim(
     # 2. Depreciation.
     gross = Decimal("0")
     net_total = Decimal("0")
+    lines: list[dict] = []
 
     if claim_type == "theft":
         reasons.append(
@@ -143,6 +144,13 @@ def evaluate_claim(
             rate = 0 if zero_dep_applies else _depreciation_rate(part_type, age_months)
             net = amount * Decimal(100 - rate) / Decimal(100)
             net_total += net
+            lines.append({
+                "item": item,
+                "part_type": part_type or "unknown",
+                "amount_inr": _round_inr(amount),
+                "depreciation_percent": rate,
+                "net_inr": _round_inr(net),
+            })
 
             reasons.append(
                 f"Depreciation: {item} ({part_type or 'unknown'}) {_inr(amount)} "
@@ -253,9 +261,11 @@ def evaluate_claim(
     ncb_at_stake = _round_inr(ncb_percent * base_premium / Decimal(100))
 
     notifications = ["ACK"]
+    rule = "R8"
 
     if not _policy_active(policy_start, policy_end, incident_date):
         status = "REJECT_RECOMMENDED"
+        rule = "R1"
         flags.append("POLICY_INACTIVE")
         payout = 0
         reasons.append(
@@ -267,6 +277,7 @@ def evaluate_claim(
         exclusion_reasons = _exclusions(declarations)
         if exclusion_reasons:
             status = "REJECT_RECOMMENDED"
+            rule = "R2"
             flags.append("EXCLUSION")
             payout = 0
             reasons.append(
@@ -275,6 +286,7 @@ def evaluate_claim(
             )
         elif missing_documents:
             status = "DOCS_PENDING"
+            rule = "R3"
             notifications.append("DOCS_MISSING")
             reasons.append(
                 f"R3: missing required documents: "
@@ -297,16 +309,19 @@ def evaluate_claim(
 
             if senior_triggers:
                 status = "SENIOR_REVIEW"
+                rule = "R4"
                 reasons.append(
                     f"R4: {', '.join(senior_triggers)}; SENIOR_REVIEW."
                 )
             elif review_triggers:
                 status = "MANUAL_REVIEW"
+                rule = "R5"
                 reasons.append(
                     f"R5: {', '.join(review_triggers)}; MANUAL_REVIEW."
                 )
             elif ncb_at_stake > 0 and payout < ncb_at_stake:
                 status = "CUSTOMER_CONFIRMATION_PENDING"
+                rule = "R6"
                 flags.append("NCB_ADVISORY")
                 notifications.append("NCB_ADVISORY")
                 reasons.append(
@@ -317,6 +332,7 @@ def evaluate_claim(
                 )
             elif payout <= FAST_TRACK_LIMIT_INR and _truthy(garage.get("network")):
                 status = "FAST_TRACK_APPROVED"
+                rule = "R7"
                 notifications.append("APPROVED")
                 garage_label = garage.get("name") or claim.get("garage_id") or "garage"
                 reasons.append(
@@ -342,6 +358,25 @@ def evaluate_claim(
         "missing_documents": missing_documents,
         "notifications": notifications,
         "reasons": reasons,
+        "rule": rule,
+        "breakdown": {
+            "claim_type": claim_type,
+            "car_age_months": age_months,
+            "metal_depreciation_percent": metal_rate,
+            "zero_dep_addon": zero_dep_on_policy,
+            "zero_dep_applied": zero_dep_applies and claim_type != "theft",
+            "approved_claims_this_year": approved_this_year,
+            "lines": lines,
+            "gross_inr": _round_inr(gross),
+            "depreciation_inr": _round_inr(gross - net_total),
+            "net_inr": _round_inr(net_total),
+            "deductible_inr": int(DEDUCTIBLE_INR),
+            "idv_inr": _round_inr(idv),
+            "payout_inr": payout,
+            "ncb_percent": _round_inr(ncb_percent),
+            "ncb_at_stake_inr": ncb_at_stake,
+            "garage_network": _truthy(garage.get("network")),
+        },
     }
 
 

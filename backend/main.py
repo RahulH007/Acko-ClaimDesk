@@ -11,8 +11,16 @@ from fastapi.middleware.cors import CORSMiddleware
 
 try:
     from .database import (
+        apply_claim_update,
         claim_exists,
         connect,
+        decode_garage,
+        decode_policy,
+        fetch_all_garages,
+        fetch_audit,
+        fetch_claim,
+        fetch_outbox,
+        list_claims,
         fetch_claims_for_policy,
         fetch_garage,
         fetch_policy,
@@ -24,8 +32,16 @@ try:
     from .engine import evaluate_claim
 except ImportError:  # allows `uvicorn main:app` from inside backend/
     from database import (
+        apply_claim_update,
         claim_exists,
         connect,
+        decode_garage,
+        decode_policy,
+        fetch_all_garages,
+        fetch_audit,
+        fetch_claim,
+        fetch_outbox,
+        list_claims,
         fetch_claims_for_policy,
         fetch_garage,
         fetch_policy,
@@ -38,6 +54,11 @@ except ImportError:  # allows `uvicorn main:app` from inside backend/
 
 logger = logging.getLogger("uvicorn.error")
 IST = timezone(timedelta(hours=5, minutes=30))
+
+# The synthetic buildathon scenario is set at 18:00 IST on 12 Dec 2026,
+# which is the reference point behind the product note's "57h" example.
+# Use that as the earliest clock so seeded ages don't drift earlier.
+DEMO_NOW = datetime(2026, 12, 12, 18, 0, 0)
 
 
 @asynccontextmanager
@@ -141,12 +162,22 @@ def file_claim(claim: dict):
     }
 
 
+def _now_naive() -> datetime:
+    return max(datetime.now(IST).replace(tzinfo=None), DEMO_NOW)
+
+
 def _now_ist() -> str:
-    return (
-        datetime.now(IST)
-        .replace(tzinfo=None)
-        .isoformat(timespec="seconds")
-    )
+    return _now_naive().isoformat(timespec="seconds")
+
+
+DOCUMENT_LABELS = {
+    "RC": "registration certificate",
+    "DRIVING_LICENCE": "driving licence",
+    "REPAIR_ESTIMATE": "repair estimate",
+    "PHOTOS": "photos of the damage",
+    "FIR": "FIR copy",
+    "BOTH_KEYS": "both car keys",
+}
 
 
 def _outbox_messages(
@@ -160,7 +191,10 @@ def _outbox_messages(
         if template == "ACK":
             text = f"We received claim {claim_id}. We'll keep you updated."
         elif template == "DOCS_MISSING":
-            missing = ", ".join(result["missing_documents"])
+            missing = ", ".join(
+                DOCUMENT_LABELS.get(code, code)
+                for code in result["missing_documents"]
+            )
             text = f"Claim {claim_id} needs more documents: {missing}."
         elif template == "APPROVED":
             text = f"Claim {claim_id} was approved for ₹{payout:,}."
@@ -193,3 +227,410 @@ def _ncb_at_stake(policy: dict) -> int:
             Decimal("1"), rounding=ROUND_HALF_UP
         )
     )
+
+
+# --- Endpoints for the customer app (:3000) and ops app (:3001) --------------
+
+APPROVED_STATUSES = {"FAST_TRACK_APPROVED", "APPROVED", "SETTLED"}
+CLOSED_STATUSES = {"SETTLED", "REJECTED", "AUTO_CLOSED", "WITHDRAWN"}
+REVIEW_STATUSES = {"MANUAL_REVIEW", "SENIOR_REVIEW"}
+
+# Ops may only make these moves. Everything else is rejected with a 400.
+OPS_TRANSITIONS = {
+    "REJECT_RECOMMENDED": ["REJECTED", "MANUAL_REVIEW"],
+    "MANUAL_REVIEW": ["APPROVED", "REJECTED", "DOCS_PENDING"],
+    "SENIOR_REVIEW": ["APPROVED", "REJECTED", "DOCS_PENDING"],
+    "APPROVED": ["SETTLED"],
+    "FAST_TRACK_APPROVED": ["SETTLED"],
+}
+
+
+def _normalise_reg(value: str) -> str:
+    return "".join(ch for ch in str(value or "").upper() if ch.isalnum())
+
+
+def _hours_since(timestamp: str | None, now: datetime) -> float | None:
+    if not timestamp:
+        return None
+    try:
+        then = datetime.fromisoformat(str(timestamp))
+    except ValueError:
+        return None
+    return round((now - then).total_seconds() / 3600, 1)
+
+
+def _assessment(claim: dict) -> dict:
+    """Re-run the engine on a stored claim to get its payout breakdown."""
+    policy = fetch_policy(claim["policy_no"])
+    garage = fetch_garage(claim.get("garage_id") or "")
+    others = [
+        c for c in fetch_claims_for_policy(claim["policy_no"])
+        if c["claim_id"] != claim["claim_id"]
+    ]
+    return evaluate_claim(claim, policy, garage, others)
+
+
+def _claim_view(claim: dict) -> dict:
+    """Claim plus policy, garage, engine reasons and payout breakdown."""
+    assessment = _assessment(claim)
+    stored = bool(claim["reasons"])
+    return {
+        **claim,
+        "policy": decode_policy(fetch_policy(claim["policy_no"])),
+        "garage": decode_garage(fetch_garage(claim.get("garage_id") or "")),
+        "rule": assessment["rule"],
+        "breakdown": assessment["breakdown"],
+        # Seed claims were triaged before ClaimDesk existed, so for them we show
+        # what the engine would say today and label it that way.
+        "reasons": claim["reasons"] if stored else assessment["reasons"],
+        "reasons_source": "engine_at_filing" if stored else "recomputed",
+        "hours_in_status": _hours_since(
+            claim.get("status_updated_at"),
+            _now_naive(),
+        ),
+    }
+
+
+@app.get("/api/garages")
+def get_garages():
+    return {"garages": fetch_all_garages()}
+
+
+@app.post("/api/policies/lookup")
+def lookup_policy(body: dict):
+    policy_no = str(body.get("policy_no") or "").strip().upper()
+    policy = decode_policy(fetch_policy(policy_no)) if policy_no else None
+    if policy is None or _normalise_reg(policy["vehicle"].get("reg_no")) != _normalise_reg(
+        body.get("reg_no")
+    ):
+        raise HTTPException(
+            status_code=404,
+            detail="We couldn't find a policy with that policy number and registration. "
+            "Check both against your policy document.",
+        )
+    claims = [
+        {
+            "claim_id": c["claim_id"],
+            "claim_type": c["claim_type"],
+            "incident_date": c["incident_date"],
+            "status": c["status"],
+        }
+        for c in fetch_claims_for_policy(policy_no)
+    ]
+    claims.sort(key=lambda c: c["incident_date"] or "", reverse=True)
+    return {"policy": policy, "claims": claims}
+
+
+@app.post("/api/claims/preview")
+def preview_claim(claim: dict):
+    """Run the engine without saving anything: powers the live estimate."""
+    policy_no = str(claim.get("policy_no") or "").strip()
+    policy = fetch_policy(policy_no) if policy_no else None
+    if policy is None:
+        raise HTTPException(status_code=400, detail=f"Unknown policy: {policy_no}")
+    garage = fetch_garage(str(claim.get("garage_id") or ""))
+    result = evaluate_claim(
+        {**claim, "claim_id": "__preview__", "reported_at": claim.get("reported_at") or _now_ist()},
+        policy,
+        garage,
+        fetch_claims_for_policy(policy_no),
+    )
+    return result
+
+
+@app.get("/api/claims")
+def get_claims():
+    now = _now_naive()
+    claims = []
+    for c in list_claims():
+        claims.append(
+            {
+                "claim_id": c["claim_id"],
+                "policy_no": c["policy_no"],
+                "holder_first_name": c.get("holder_first_name"),
+                "city": c.get("policy_city"),
+                "vehicle": c.get("vehicle"),
+                "claim_type": c["claim_type"],
+                "incident_date": c["incident_date"],
+                "reported_at": c["reported_at"],
+                "status": c["status"],
+                "status_updated_at": c["status_updated_at"],
+                "hours_in_status": _hours_since(c.get("status_updated_at"), now),
+                "flags": c["flags"],
+                "missing_documents": c["missing_documents"],
+                "estimated_payable_inr": c.get("estimated_payable_inr"),
+                "approved_amount_inr": c.get("approved_amount_inr"),
+                "garage_name": c.get("garage_name"),
+                "garage_network": c.get("garage_network"),
+                "reminders_sent": c.get("reminders_sent"),
+            }
+        )
+    return {"claims": claims}
+
+
+@app.get("/api/claims/{claim_id}")
+def get_claim(claim_id: str):
+    claim = fetch_claim(claim_id)
+    if claim is None:
+        raise HTTPException(status_code=404, detail=f"No claim {claim_id}")
+    return {
+        **_claim_view(claim),
+        "audit": fetch_audit(claim_id),
+        "outbox": fetch_outbox(claim_id),
+    }
+
+
+@app.get("/api/track/{claim_id}")
+def track_claim(claim_id: str, policy_no: str = ""):
+    """Customer-safe view: no internal notes, flags or rule codes."""
+    claim = fetch_claim(claim_id)
+    if claim is None or _normalise_reg(claim.get("policy_no")) != _normalise_reg(
+        policy_no
+    ):
+        raise HTTPException(
+            status_code=404,
+            detail="We couldn't find that claim on your policy. Check the claim number and policy number against your policy document.",
+        )
+
+    # Seed claims predate the engine, so fall back to the engine when their
+    # stored payout or document list is empty. Filed claims use saved values.
+    estimate = claim.get("estimated_payable_inr")
+    missing = claim["missing_documents"]
+    if estimate is None or not missing:
+        assessment = _assessment(claim)
+        if estimate is None:
+            estimate = assessment["estimated_payable_inr"]
+        if not missing:
+            missing = assessment["missing_documents"]
+
+    return {
+        "claim_id": claim["claim_id"],
+        "policy_no": claim["policy_no"],
+        "claim_type": claim["claim_type"],
+        "incident_date": claim["incident_date"],
+        "reported_at": claim.get("reported_at"),
+        "status": claim["status"],
+        "status_updated_at": claim["status_updated_at"],
+        "documents": claim["documents_submitted"],
+        "missing_documents": missing,
+        "estimated_payable_inr": estimate,
+        # Status changes only; notes (where old and new status match) are
+        # internal and stay out of the customer view.
+        "timeline": [
+            {"at": entry["at"], "status": entry["new_status"]}
+            for entry in fetch_audit(claim_id)
+            if entry.get("new_status") and entry.get("new_status") != entry.get("old_status")
+        ],
+        "messages": [
+            {"at": message["at"], "template": message["template"], "message": message["message"]}
+            for message in fetch_outbox(claim_id)
+            if message.get("recipient") == "customer"
+        ],
+    }
+
+
+@app.post("/api/claims/{claim_id}/status")
+def change_status(claim_id: str, body: dict):
+    claim = fetch_claim(claim_id)
+    if claim is None:
+        raise HTTPException(status_code=404, detail=f"No claim {claim_id}")
+
+    old = claim["status"]
+    new = str(body.get("status") or "").strip().upper()
+    allowed = OPS_TRANSITIONS.get(old, [])
+    if new not in allowed:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Can't move a claim from {old} to {new}. Allowed: {', '.join(allowed) or 'none'}.",
+        )
+
+    note = str(body.get("note") or "").strip()
+    actor = str(body.get("actor") or "ops").strip() or "ops"
+    if new == "REJECTED" and not note:
+        raise HTTPException(
+            status_code=400,
+            detail="Write the reason for the rejection; the customer will see it.",
+        )
+
+    now = _now_ist()
+    fields: dict = {"status": new, "status_updated_at": now}
+    messages: list[dict] = []
+
+    if new == "APPROVED":
+        amount = _approved_amount(claim, body)
+        fields["approved_amount_inr"] = amount
+        messages.append(
+            _msg("APPROVED", f"Claim {claim_id} was approved for ₹{amount:,}.")
+        )
+    elif new == "REJECTED":
+        messages.append(
+            _msg("REJECTED", f"Claim {claim_id} was not approved. Reason: {note}")
+        )
+    elif new == "DOCS_PENDING":
+        docs = _documents_to_request(claim, body)
+        fields.update(
+            missing_documents=docs,
+            reminders_sent=0,
+            last_reminder_at=None,
+        )
+        if docs:
+            labels = ", ".join(DOCUMENT_LABELS.get(code, code) for code in docs)
+            text = f"Claim {claim_id} needs more documents: {labels}."
+        else:
+            text = f"Claim {claim_id} needs more documents."
+        if note:
+            text += f" {note}"
+        messages.append(_msg("DOCS_MISSING", text))
+    elif new == "SETTLED":
+        amount = claim.get("approved_amount_inr")
+        if amount is None:
+            amount = _payout_for_claim(claim)
+            fields["approved_amount_inr"] = amount
+        messages.append(
+            _msg("SETTLED", f"Claim {claim_id} is settled: ₹{amount:,} has been paid.")
+        )
+
+    apply_claim_update(
+        claim_id,
+        at=now,
+        actor=actor,
+        fields=fields,
+        old_status=old,
+        new_status=new,
+        note=note or None,
+        outbox_messages=messages,
+    )
+    return get_claim(claim_id)
+
+
+def _payout_for_claim(claim: dict) -> int:
+    amount = claim.get("estimated_payable_inr")
+    if amount is None:
+        amount = _assessment(claim)["estimated_payable_inr"]
+    return int(amount or 0)
+
+
+def _approved_amount(claim: dict, body: dict) -> int:
+    raw = body.get("approved_amount_inr")
+    if raw in (None, ""):
+        amount = _payout_for_claim(claim)
+    else:
+        try:
+            amount = int(raw)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=400, detail="approved_amount_inr must be a number."
+            ) from exc
+    if amount < 0:
+        raise HTTPException(
+            status_code=400, detail="Approved amount can't be negative."
+        )
+    return amount
+
+
+def _documents_to_request(claim: dict, body: dict) -> list[str]:
+    docs = body.get("missing_documents") or claim.get("missing_documents") or []
+    if not docs:
+        docs = _assessment(claim)["missing_documents"]
+    return [str(doc).strip().upper() for doc in docs if str(doc).strip()]
+
+
+@app.post("/api/claims/{claim_id}/notes")
+def add_note(claim_id: str, body: dict):
+    claim = fetch_claim(claim_id)
+    if claim is None:
+        raise HTTPException(status_code=404, detail=f"No claim {claim_id}")
+    note = str(body.get("note") or "").strip()
+    if not note:
+        raise HTTPException(status_code=400, detail="The note is empty.")
+    actor = str(body.get("actor") or "ops").strip() or "ops"
+    apply_claim_update(
+        claim_id,
+        at=_now_ist(),
+        actor=actor,
+        fields={},
+        old_status=claim["status"],
+        new_status=claim["status"],
+        note=note,
+    )
+    return get_claim(claim_id)
+
+
+@app.post("/api/claims/{claim_id}/documents")
+def submit_documents(claim_id: str, body: dict):
+    """Customer adds documents; a DOCS_PENDING claim is triaged again."""
+    claim = fetch_claim(claim_id)
+    if claim is None or claim["policy_no"] != str(body.get("policy_no") or "").strip().upper():
+        raise HTTPException(status_code=404, detail="We couldn't find that claim on your policy.")
+    if claim["status"] != "DOCS_PENDING":
+        raise HTTPException(status_code=400, detail="This claim isn't waiting for documents.")
+    added = [str(d).upper() for d in body.get("documents") or []]
+    docs = list(dict.fromkeys([*claim["documents_submitted"], *added]))
+    _retriage(claim, {**claim, "documents_submitted": docs},
+              actor="customer", note=f"Customer added: {', '.join(added) or 'nothing'}")
+    return track_claim(claim_id, claim["policy_no"])
+
+
+@app.post("/api/claims/{claim_id}/ncb-decision")
+def ncb_decision(claim_id: str, body: dict):
+    """Customer decides on an NCB advisory: go ahead, or withdraw and keep the NCB."""
+    claim = fetch_claim(claim_id)
+    if claim is None or claim["policy_no"] != str(body.get("policy_no") or "").strip().upper():
+        raise HTTPException(status_code=404, detail="We couldn't find that claim on your policy.")
+    if claim["status"] != "CUSTOMER_CONFIRMATION_PENDING":
+        raise HTTPException(status_code=400, detail="This claim isn't waiting for your decision.")
+    now = _now_ist()
+    if body.get("proceed"):
+        # R6 was the customer's call; now that they've made it, carry on with
+        # the rest of triage (R7, otherwise R8).
+        breakdown = _assessment(claim)["breakdown"]
+        payout = claim.get("estimated_payable_inr") or 0
+        if payout <= 25000 and breakdown["garage_network"]:
+            new, messages = "FAST_TRACK_APPROVED", [_msg("APPROVED", f"Claim {claim_id} was approved for ₹{payout:,}.")]
+            fields = {"approved_amount_inr": payout}
+            note = f"Customer chose to claim despite NCB. R7: payout ₹{payout:,} ≤ ₹25,000, network garage → fast track."
+        else:
+            new, messages, fields = "MANUAL_REVIEW", [], {}
+            note = "Customer chose to claim despite NCB. R8: not eligible for fast track → manual review."
+    else:
+        new, fields = "WITHDRAWN", {}
+        messages = [_msg("WITHDRAWN", f"Claim {claim_id} is withdrawn. Your no-claim bonus is safe.")]
+        note = "Customer withdrew the claim to keep their no-claim bonus."
+    apply_claim_update(
+        claim_id, at=now, actor="customer",
+        fields={**fields, "status": new, "status_updated_at": now},
+        old_status=claim["status"], new_status=new, note=note, outbox_messages=messages,
+    )
+    return track_claim(claim_id, claim["policy_no"])
+
+
+def _retriage(old_claim: dict, updated: dict, *, actor: str, note: str) -> None:
+    policy = fetch_policy(updated["policy_no"])
+    garage = fetch_garage(updated.get("garage_id") or "")
+    others = [c for c in fetch_claims_for_policy(updated["policy_no"]) if c["claim_id"] != updated["claim_id"]]
+    result = evaluate_claim(updated, policy, garage, others)
+    now = _now_ist()
+    new = result["status"]
+    messages = [
+        m for m in _outbox_messages(result, updated, policy, now) if m["template"] != "ACK"
+    ]
+    fields = {
+        "documents_submitted": updated["documents_submitted"],
+        "flags": result["flags"],
+        "missing_documents": result["missing_documents"],
+        "estimated_payable_inr": result["estimated_payable_inr"],
+        "decision_reason": "\n".join(result["reasons"]),
+    }
+    if new != old_claim["status"]:
+        fields.update(status=new, status_updated_at=now)
+    if new in APPROVED_STATUSES:
+        fields["approved_amount_inr"] = result["estimated_payable_inr"]
+    apply_claim_update(
+        updated["claim_id"], at=now, actor=actor, fields=fields,
+        old_status=old_claim["status"], new_status=new,
+        note=f"{note}. Engine: {result['reasons'][-1]}", outbox_messages=messages,
+    )
+
+
+def _msg(template: str, text: str) -> dict:
+    return {"recipient": "customer", "template": template, "message": text}
