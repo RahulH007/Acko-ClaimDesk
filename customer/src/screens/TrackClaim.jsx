@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { API_BASE } from "../api";
 import {
   claimTypeLabel,
@@ -63,17 +63,19 @@ export default function TrackClaim({ claimId, policy, onBack }) {
     error: "",
   });
   const [attempt, setAttempt] = useState(0);
+  const [selectedDocs, setSelectedDocs] = useState([]);
+  const [action, setAction] = useState({ kind: "", busy: false, error: "" });
 
-  useEffect(() => {
-    const controller = new AbortController();
-
-    async function load() {
-      setState({ state: "loading", data: null, error: "" });
+  const load = useCallback(
+    async (signal, quiet = false) => {
+      if (!quiet) {
+        setState({ state: "loading", data: null, error: "" });
+      }
       try {
         const query = new URLSearchParams({ policy_no: policy.policy_no });
         const response = await fetch(
           `${API_BASE}/api/track/${encodeURIComponent(claimId)}?${query}`,
-          { signal: controller.signal }
+          { signal }
         );
 
         let body = {};
@@ -105,18 +107,100 @@ export default function TrackClaim({ claimId, policy, onBack }) {
             "We couldn't reach the claims service. Make sure the backend is running on port 8000.",
         });
       }
-    }
+    },
+    [claimId, policy.policy_no]
+  );
 
-    load();
+  useEffect(() => {
+    const controller = new AbortController();
+    load(controller.signal);
     return () => controller.abort();
-  }, [claimId, policy.policy_no, attempt]);
+  }, [load, attempt]);
+
+  async function postCustomerAction(path, body, kind) {
+    setAction({ kind, busy: true, error: "" });
+    try {
+      const response = await fetch(
+        `${API_BASE}/api/claims/${encodeURIComponent(claimId)}/${path}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        }
+      );
+
+      let result = {};
+      try {
+        result = await response.json();
+      } catch {
+        result = {};
+      }
+
+      if (!response.ok) {
+        throw new Error(
+          typeof result.detail === "string"
+            ? result.detail
+            : "We couldn't save that. Please try again."
+        );
+      }
+
+      setSelectedDocs([]);
+      await load(undefined, true);
+      setAction({ kind: "", busy: false, error: "" });
+    } catch (error) {
+      setAction({
+        kind,
+        busy: false,
+        error: error.message || "We couldn't save that. Please try again.",
+      });
+    }
+  }
+
+  function toggleDoc(code) {
+    setAction((current) => ({ ...current, error: "" }));
+    setSelectedDocs((current) =>
+      current.includes(code)
+        ? current.filter((value) => value !== code)
+        : [...current, code]
+    );
+  }
+
+  function submitDocuments(event) {
+    event.preventDefault();
+    if (selectedDocs.length === 0) {
+      setAction({
+        kind: "docs",
+        busy: false,
+        error: "Tick the documents you've sent first.",
+      });
+      return;
+    }
+    postCustomerAction(
+      "documents",
+      { policy_no: policy.policy_no, documents: selectedDocs },
+      "docs"
+    );
+  }
+
+  function submitNcb(proceed) {
+    postCustomerAction(
+      "ncb-decision",
+      { policy_no: policy.policy_no, proceed },
+      proceed ? "ncb-yes" : "ncb-no"
+    );
+  }
 
   if (state.state === "loading") {
     return (
       <>
         <header className="topbar">
           <div>
-            <span className="brand">ClaimDesk</span>
+            <span className="brand">
+              <span className="brand-logo">
+                <img src="/acko-logo.svg" alt="ACKO" />
+              </span>
+              <span>ClaimDesk</span>
+            </span>
             <span className="badge">Customer</span>
           </div>
           <button type="button" className="link-button" onClick={onBack}>
@@ -135,7 +219,12 @@ export default function TrackClaim({ claimId, policy, onBack }) {
       <>
         <header className="topbar">
           <div>
-            <span className="brand">ClaimDesk</span>
+            <span className="brand">
+              <span className="brand-logo">
+                <img src="/acko-logo.svg" alt="ACKO" />
+              </span>
+              <span>ClaimDesk</span>
+            </span>
             <span className="badge">Customer</span>
           </div>
           <button type="button" className="link-button" onClick={onBack}>
@@ -177,7 +266,12 @@ export default function TrackClaim({ claimId, policy, onBack }) {
     <>
       <header className="topbar">
         <div>
-          <span className="brand">ClaimDesk</span>
+          <span className="brand">
+            <span className="brand-logo">
+              <img src="/acko-logo.svg" alt="ACKO" />
+            </span>
+            <span>ClaimDesk</span>
+          </span>
           <span className="badge">Customer</span>
         </div>
         <button type="button" className="link-button" onClick={onBack}>
@@ -207,17 +301,123 @@ export default function TrackClaim({ claimId, policy, onBack }) {
               Your claim is on hold until these are in. Send them to our claims
               team and we'll pick up where we left off.
             </p>
-            <ul className="need-list">
-              {missing.map((code) => {
-                const doc = documentCopy(code);
-                return (
-                  <li key={code}>
-                    <strong>{doc.label}</strong>
-                    {doc.hint && <span>{doc.hint}</span>}
-                  </li>
-                );
-              })}
-            </ul>
+            {claim.status === "DOCS_PENDING" ? (
+              <form className="doc-send-form" onSubmit={submitDocuments}>
+                <ul className="need-list">
+                  {missing.map((code) => {
+                    const doc = documentCopy(code);
+                    return (
+                      <li key={code}>
+                        <label className="doc-check">
+                          <input
+                            type="checkbox"
+                            checked={selectedDocs.includes(code)}
+                            onChange={() => toggleDoc(code)}
+                            disabled={action.busy}
+                          />
+                          <span>
+                            <strong>{doc.label}</strong>
+                            {doc.hint && <small>{doc.hint}</small>}
+                          </span>
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <div className="doc-send-actions">
+                  <button
+                    type="submit"
+                    className="primary"
+                    disabled={action.busy}
+                  >
+                    {action.kind === "docs" && action.busy
+                      ? "Sending…"
+                      : "I've sent these"}
+                  </button>
+                  <span className="doc-send-hint">
+                    {selectedDocs.length > 0
+                      ? `${selectedDocs.length} selected`
+                      : "Tick the ones you've sent"}
+                  </span>
+                </div>
+                {action.kind === "docs" && action.error && (
+                  <p className="error" role="alert">
+                    {action.error}
+                  </p>
+                )}
+              </form>
+            ) : (
+              <ul className="need-list">
+                {missing.map((code) => {
+                  const doc = documentCopy(code);
+                  return (
+                    <li key={code}>
+                      <strong>{doc.label}</strong>
+                      {doc.hint && <span>{doc.hint}</span>}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        )}
+
+        {claim.status === "CUSTOMER_CONFIRMATION_PENDING" && (
+          <section className="ncb-box track-section">
+            <p className="need-eyebrow">It's your call</p>
+            <h2>Claim or keep your no-claim bonus?</h2>
+            <p className="ncb-lede">
+              The payout on offer is smaller than the no-claim bonus you'd give
+              up, so claiming may cost you more than it pays.
+            </p>
+            <div className="ncb-compare">
+              <div className="ncb-option">
+                <span className="ncb-option-label">If you claim</span>
+                <strong className="ncb-payout">
+                  {formatInr(claim.estimated_payable_inr)}
+                </strong>
+                <span className="ncb-option-note">
+                  The estimated payout for this repair.
+                </span>
+              </div>
+              <div className="ncb-option keep">
+                <span className="ncb-option-label">If you withdraw</span>
+                <strong className="ncb-keep">
+                  {formatInr(claim.ncb_at_stake_inr)}
+                </strong>
+                <span className="ncb-option-note">
+                  Your no-claim bonus stays with you.
+                </span>
+              </div>
+            </div>
+            <div className="ncb-actions">
+              <button
+                type="button"
+                className="primary"
+                disabled={action.busy}
+                onClick={() => submitNcb(true)}
+              >
+                {action.kind === "ncb-yes" && action.busy
+                  ? "Submitting…"
+                  : "Claim anyway"}
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                disabled={action.busy}
+                onClick={() => submitNcb(false)}
+              >
+                {action.kind === "ncb-no" && action.busy
+                  ? "Withdrawing…"
+                  : "Withdraw and keep my bonus"}
+              </button>
+            </div>
+            {(action.kind === "ncb-yes" || action.kind === "ncb-no") &&
+              action.error && (
+                <p className="error" role="alert">
+                  {action.error}
+                </p>
+              )}
           </section>
         )}
 

@@ -1,7 +1,7 @@
 export const STATUS_COPY = {
   DOCS_PENDING: { label: "Docs pending", tone: "warn" },
-  MANUAL_REVIEW: { label: "Manual review", tone: "wait" },
-  SENIOR_REVIEW: { label: "Senior review", tone: "wait" },
+  MANUAL_REVIEW: { label: "Manual review", tone: "warn" },
+  SENIOR_REVIEW: { label: "Senior review", tone: "warn" },
   REJECT_RECOMMENDED: { label: "Reject recommended", tone: "bad" },
   CUSTOMER_CONFIRMATION_PENDING: { label: "Awaiting customer", tone: "warn" },
   FAST_TRACK_APPROVED: { label: "Fast-track approved", tone: "good" },

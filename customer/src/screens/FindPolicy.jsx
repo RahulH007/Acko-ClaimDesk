@@ -65,8 +65,15 @@ export default function FindPolicy({ onFound }) {
   return (
     <>
       <header className="topbar">
-        <span className="brand">ClaimDesk</span>
-        <span className="badge">Customer</span>
+        <div>
+          <span className="brand">
+            <span className="brand-logo">
+              <img src="/acko-logo.svg" alt="ACKO" />
+            </span>
+            <span>ClaimDesk</span>
+          </span>
+          <span className="badge">Customer</span>
+        </div>
       </header>
 
       <section className="lookup-card">

@@ -100,6 +100,166 @@ def reset():
     return {"ok": True}
 
 
+SLA_REVIEW_STATUSES = {"MANUAL_REVIEW", "SENIOR_REVIEW"}
+
+SLA_STATUS_LABELS = {
+    "MANUAL_REVIEW": "manual review",
+    "SENIOR_REVIEW": "senior review",
+}
+
+
+def _parse_sla_now(body: dict) -> tuple[datetime, str]:
+    raw = str(body.get("now") or "").strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail='Pass the run time as {"now": "YYYY-MM-DDTHH:MM:SS"}.')
+    try:
+        now = datetime.fromisoformat(raw)
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail='now must be an IST timestamp like "2026-12-12T18:00:00".',
+        ) from None
+    if now.tzinfo is not None:
+        now = now.replace(tzinfo=None)
+    return now, now.isoformat(timespec="seconds")
+
+
+def _sla_reference(claim: dict) -> tuple[datetime | None, str]:
+    """Last reminder if one was sent, otherwise when the status last changed."""
+    if claim.get("last_reminder_at"):
+        return _parse_sla_timestamp(claim["last_reminder_at"]), "last reminder"
+    return _parse_sla_timestamp(claim.get("status_updated_at")), "status change"
+
+
+def _parse_sla_timestamp(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=None) if parsed.tzinfo is not None else parsed
+
+
+def _sla_elapsed_hours(claim: dict, now: datetime) -> tuple[float | None, str]:
+    since, label = _sla_reference(claim)
+    if since is None:
+        return None, label
+    return (now - since).total_seconds() / 3600, label
+
+
+@app.post("/api/admin/run-sla")
+@app.post("/admin/run-sla", include_in_schema=False)
+def run_sla(body: dict):
+    """Apply the B5 SLA rules S1–S3 as of the given now, not the wall clock."""
+    now, now_iso = _parse_sla_now(body)
+    actions: list[dict] = []
+
+    for claim in list_claims():
+        claim_id = claim["claim_id"]
+        status = claim["status"]
+        reminders = int(claim.get("reminders_sent") or 0)
+        elapsed, reference = _sla_elapsed_hours(claim, now)
+        status_since = _parse_sla_timestamp(claim.get("status_updated_at"))
+        status_hours = (
+            (now - status_since).total_seconds() / 3600
+            if status_since is not None
+            else None
+        )
+
+        if status == "DOCS_PENDING" and reminders < 3:
+            # S1: 72 hours since the last reminder (or since the status change).
+            if elapsed is not None and elapsed >= 72:
+                missing = claim.get("missing_documents") or []
+                if not missing:
+                    missing = _assessment(claim)["missing_documents"]
+                if missing:
+                    labels = ", ".join(
+                        DOCUMENT_LABELS.get(code, code) for code in missing
+                    )
+                    text = (
+                        f"Reminder: claim {claim_id} still needs these documents: "
+                        f"{labels}."
+                    )
+                else:
+                    text = f"Reminder: claim {claim_id} is still waiting for documents."
+                apply_claim_update(
+                    claim_id,
+                    at=now_iso,
+                    actor="sla",
+                    fields={
+                        "reminders_sent": reminders + 1,
+                        "last_reminder_at": now_iso,
+                    },
+                    old_status=status,
+                    new_status=status,
+                    note=(
+                        f"S1: {elapsed:.0f}h since the {reference}; "
+                        f"reminder {reminders + 1} of 3 sent."
+                    ),
+                    outbox_messages=[
+                        {"recipient": "customer", "template": "REMINDER", "message": text}
+                    ],
+                )
+                actions.append({"claim_id": claim_id, "action": "REMINDER_SENT"})
+            continue
+
+        if status == "DOCS_PENDING" and reminders >= 3:
+            # S2: all three reminders sent and 15 days since the status change.
+            if status_hours is not None and status_hours >= 15 * 24:
+                apply_claim_update(
+                    claim_id,
+                    at=now_iso,
+                    actor="sla",
+                    fields={"status": "AUTO_CLOSED", "status_updated_at": now_iso},
+                    old_status=status,
+                    new_status="AUTO_CLOSED",
+                    note=(
+                        f"S2: 3 reminders sent and {status_hours / 24:.0f} days since "
+                        "the status change; claim auto-closed."
+                    ),
+                    outbox_messages=[
+                        {
+                            "recipient": "customer",
+                            "template": "AUTO_CLOSED",
+                            "message": (
+                                f"Claim {claim_id} is closed because we didn't receive "
+                                "the documents we asked for. You can file a new claim "
+                                "if something else happens."
+                            ),
+                        }
+                    ],
+                )
+                actions.append({"claim_id": claim_id, "action": "AUTO_CLOSED"})
+            continue
+
+        if status in SLA_REVIEW_STATUSES and elapsed is not None and elapsed > 48:
+            # S3: alert the ops lead; the claim stays where it is.
+            label = SLA_STATUS_LABELS.get(status, status.lower())
+            apply_claim_update(
+                claim_id,
+                at=now_iso,
+                actor="sla",
+                fields={},
+                old_status=status,
+                new_status=status,
+                note=f"S3: {elapsed:.0f}h in {label}; SLA breach raised.",
+                outbox_messages=[
+                    {
+                        "recipient": "ops_lead",
+                        "template": "SLA_BREACH",
+                        "message": (
+                            f"Claim {claim_id} has been in {label} for "
+                            f"{elapsed:.0f} hours — past the 48-hour SLA."
+                        ),
+                    }
+                ],
+            )
+            actions.append({"claim_id": claim_id, "action": "SLA_BREACH"})
+
+    return {"actions": actions}
+
+
 @app.post("/api/claims")
 def file_claim(claim: dict):
     policy_no = str(claim.get("policy_no") or "").strip()
@@ -117,6 +277,8 @@ def file_claim(claim: dict):
         raise HTTPException(status_code=400, detail="claim_type is required")
     if not claim.get("incident_date"):
         raise HTTPException(status_code=400, detail="incident_date is required")
+
+    _validate_estimate_parts({**claim, "claim_type": claim_type})
 
     claim_id = str(claim.get("claim_id") or "").strip()
     if claim_id and claim_exists(claim_id):
@@ -240,9 +402,52 @@ OPS_TRANSITIONS = {
     "REJECT_RECOMMENDED": ["REJECTED", "MANUAL_REVIEW"],
     "MANUAL_REVIEW": ["APPROVED", "REJECTED", "DOCS_PENDING"],
     "SENIOR_REVIEW": ["APPROVED", "REJECTED", "DOCS_PENDING"],
+    "DOCS_PENDING": ["MANUAL_REVIEW", "REJECTED"],
     "APPROVED": ["SETTLED"],
     "FAST_TRACK_APPROVED": ["SETTLED"],
 }
+
+VALID_PART_TYPES = {
+    "metal",
+    "plastic",
+    "rubber",
+    "fibreglass",
+    "glass",
+    "paint",
+    "labour",
+}
+
+
+def _validate_estimate_parts(claim: dict) -> None:
+    """Reject unknown estimate part types (theft claims have no repair parts)."""
+    claim_type = str(claim.get("claim_type") or "").strip().lower()
+    if claim_type == "theft":
+        return
+
+    estimate = claim.get("estimate")
+    if estimate is None:
+        return
+    if not isinstance(estimate, list):
+        raise HTTPException(
+            status_code=400, detail="estimate must be a list of estimate lines."
+        )
+
+    allowed = ", ".join(sorted(VALID_PART_TYPES))
+    for index, line in enumerate(estimate, start=1):
+        if not isinstance(line, dict):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Estimate line {index} must be an object with a part_type.",
+            )
+        part_type = str(line.get("part_type") or "").strip().lower()
+        if part_type not in VALID_PART_TYPES:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Estimate line {index} has an unknown part_type "
+                    f"'{part_type or 'missing'}'. Use one of: {allowed}."
+                ),
+            )
 
 
 def _normalise_reg(value: str) -> str:
@@ -329,6 +534,7 @@ def preview_claim(claim: dict):
     policy = fetch_policy(policy_no) if policy_no else None
     if policy is None:
         raise HTTPException(status_code=400, detail=f"Unknown policy: {policy_no}")
+    _validate_estimate_parts(claim)
     garage = fetch_garage(str(claim.get("garage_id") or ""))
     result = evaluate_claim(
         {**claim, "claim_id": "__preview__", "reported_at": claim.get("reported_at") or _now_ist()},
@@ -435,6 +641,9 @@ def track_claim(claim_id: str, policy_no: str = ""):
         "documents": claim["documents_submitted"],
         "missing_documents": missing,
         "estimated_payable_inr": estimate,
+        # Needed for the customer's NCB decision: the bonus they'd give up by
+        # claiming, next to the payout on offer.
+        "ncb_at_stake_inr": _ncb_at_stake(fetch_policy(claim["policy_no"])),
         # Status changes only; notes (where old and new status match) are
         # internal and stay out of the customer view.
         "timeline": [

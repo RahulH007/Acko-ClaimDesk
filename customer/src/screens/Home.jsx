@@ -18,22 +18,64 @@ export default function Home({
     <>
       <header className="topbar">
         <div>
-          <span className="brand">ClaimDesk</span>
+          <span className="brand">
+            <span className="brand-logo">
+              <img src="/acko-logo.svg" alt="ACKO" />
+            </span>
+            <span>ClaimDesk</span>
+          </span>
           <span className="badge">Customer</span>
         </div>
-        <button type="button" className="link-button" onClick={onFindAnother}>
-          Change policy
-        </button>
+        <nav className="topnav" aria-label="Primary">
+          <span className="nav-link current" aria-current="page">
+            Overview
+          </span>
+          <button
+            type="button"
+            className="nav-link"
+            onClick={() =>
+              document.getElementById("claims")?.scrollIntoView({ block: "start" })
+            }
+          >
+            Claims
+          </button>
+          <button type="button" className="nav-link" onClick={onFindAnother}>
+            Change policy
+          </button>
+          <button type="button" className="primary compact" onClick={onFileClaim}>
+            New claim
+          </button>
+        </nav>
       </header>
 
-      <section className="welcome">
-        <p className="eyebrow">Your policy</p>
-        <h1>Hi {policy.holder_first_name}</h1>
-        <p className="lede">Here's where your car and claims stand today.</p>
-      </section>
+      <div className="home-hero">
+        <section className="welcome">
+          <p className="eyebrow">Your policy · {policy.policy_no}</p>
+          <h1>Manage your motor claims</h1>
+          <p className="lede">
+            Hi {policy.holder_first_name}, here's where your{" "}
+            {vehicle.make_model || "car"} and claims stand today. Start a new claim
+            or track one already in progress.
+          </p>
+          <div className="hero-actions">
+            <button type="button" className="primary" onClick={onFileClaim}>
+              Start a claim
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() =>
+                document
+                  .getElementById("claims")
+                  ?.scrollIntoView({ block: "start" })
+              }
+            >
+              View my claims
+            </button>
+          </div>
+        </section>
 
-      <div className="home-grid">
-        <section className="car-card">
+        <section className="car-card featured">
           <div className="car-mark" aria-hidden="true">
             {String(vehicle.make_model || "Car").charAt(0)}
           </div>
@@ -56,8 +98,9 @@ export default function Home({
             </div>
           </dl>
         </section>
+      </div>
 
-        <section className="claims-panel">
+      <section className="claims-panel" id="claims">
           <div className="section-head">
             <div>
               <p className="card-label">Claims</p>
@@ -111,7 +154,6 @@ export default function Home({
             File a new claim
           </button>
         </section>
-      </div>
     </>
   );
 }

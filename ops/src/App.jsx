@@ -10,7 +10,12 @@ export default function App() {
     <main className="page">
       <header className="topbar">
         <div>
-          <span className="brand">ClaimDesk</span>
+          <span className="brand">
+            <span className="brand-logo">
+              <img src="/acko-logo.svg" alt="ACKO" />
+            </span>
+            <span>ClaimDesk</span>
+          </span>
           <span className="badge">Ops</span>
         </div>
         <span className="port">localhost:3001</span>

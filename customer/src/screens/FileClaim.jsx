@@ -13,6 +13,40 @@ import EstimatePreview from "./EstimatePreview.jsx";
 
 const STEP_TITLES = ["What happened", "Choose a garage", "Documents & estimate"];
 
+const CAUSE_OPTIONS = [
+  { value: "collision", label: "Collision" },
+  { value: "fire", label: "Fire" },
+  { value: "flood", label: "Flood" },
+  { value: "theft", label: "Theft" },
+  { value: "mechanical_breakdown", label: "Mechanical breakdown" },
+  { value: "wear_and_tear", label: "Wear and tear" },
+];
+
+function YesNo({ name, question, value, onChange }) {
+  return (
+    <fieldset className="yn-field">
+      <legend>{question}</legend>
+      <div className="yn-options">
+        {["yes", "no"].map((option) => (
+          <label
+            key={option}
+            className={value === option ? "selected" : ""}
+          >
+            <input
+              type="radio"
+              name={name}
+              value={option}
+              checked={value === option}
+              onChange={() => onChange(option)}
+            />
+            {option === "yes" ? "Yes" : "No"}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
 function emptyLine() {
   return {
     key: Math.random().toString(36).slice(2),
@@ -27,6 +61,10 @@ export default function FileClaim({ policy, onCancel, onFiled }) {
   const [claimType, setClaimType] = useState("");
   const [incidentDate, setIncidentDate] = useState("");
   const [description, setDescription] = useState("");
+  const [licenceValid, setLicenceValid] = useState("yes");
+  const [alcoholInvolved, setAlcoholInvolved] = useState("no");
+  const [commercialUse, setCommercialUse] = useState("no");
+  const [cause, setCause] = useState("");
   const [garageId, setGarageId] = useState("");
   const [garages, setGarages] = useState({ state: "loading", items: [] });
   const [selectedDocs, setSelectedDocs] = useState([]);
@@ -45,6 +83,12 @@ export default function FileClaim({ policy, onCancel, onFiled }) {
     (sum, line) => sum + (Number(line.amount_inr) || 0),
     0
   );
+  const declarations = {
+    driver_had_valid_licence: licenceValid === "yes",
+    alcohol_involved: alcoholInvolved === "yes",
+    commercial_use: commercialUse === "yes",
+    cause,
+  };
 
   useEffect(() => {
     loadGarages();
@@ -79,6 +123,7 @@ export default function FileClaim({ policy, onCancel, onFiled }) {
             claim_type: claimType,
             incident_date: incidentDate,
             garage_id: garageId,
+            declarations,
             documents_submitted: documents,
             estimate: cleanedEstimate,
           }),
@@ -119,7 +164,7 @@ export default function FileClaim({ policy, onCancel, onFiled }) {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [step, claimType, incidentDate, garageId, estimate, selectedDocs]);
+  }, [step, claimType, incidentDate, garageId, estimate, selectedDocs, licenceValid, alcoholInvolved, commercialUse, cause]);
 
   async function loadGarages() {
     setGarages({ state: "loading", items: [] });
@@ -149,6 +194,10 @@ export default function FileClaim({ policy, onCancel, onFiled }) {
     }
     if (!description.trim()) {
       setError("Tell us briefly what happened.");
+      return;
+    }
+    if (!cause) {
+      setError("Choose what caused the damage.");
       return;
     }
     setStep(2);
@@ -227,6 +276,7 @@ export default function FileClaim({ policy, onCancel, onFiled }) {
           incident_date: incidentDate,
           garage_id: garageId,
           description: description.trim(),
+          declarations,
           documents_submitted: requiredDocs.filter((code) =>
             selectedDocs.includes(code)
           ),
@@ -269,7 +319,12 @@ export default function FileClaim({ policy, onCancel, onFiled }) {
     <>
       <header className="topbar">
         <div>
-          <span className="brand">ClaimDesk</span>
+          <span className="brand">
+            <span className="brand-logo">
+              <img src="/acko-logo.svg" alt="ACKO" />
+            </span>
+            <span>ClaimDesk</span>
+          </span>
           <span className="badge">Customer</span>
         </div>
         <button type="button" className="link-button" onClick={onCancel}>
@@ -352,6 +407,60 @@ export default function FileClaim({ policy, onCancel, onFiled }) {
                   />
                 </label>
               </div>
+
+              <section className="quick-questions">
+                <h2>A few quick questions</h2>
+                <p className="step-note">
+                  These help us check the claim against your policy.
+                </p>
+
+                <div className="question-grid">
+                  <YesNo
+                    name="licence-valid"
+                    question="Was the driver's licence valid at the time?"
+                    value={licenceValid}
+                    onChange={(value) => {
+                      setLicenceValid(value);
+                      setError("");
+                    }}
+                  />
+                  <YesNo
+                    name="alcohol-involved"
+                    question="Were alcohol or drugs involved?"
+                    value={alcoholInvolved}
+                    onChange={(value) => {
+                      setAlcoholInvolved(value);
+                      setError("");
+                    }}
+                  />
+                  <YesNo
+                    name="commercial-use"
+                    question="Was the car being used commercially?"
+                    value={commercialUse}
+                    onChange={(value) => {
+                      setCommercialUse(value);
+                      setError("");
+                    }}
+                  />
+                  <label className="field cause-field">
+                    <span>What caused the damage?</span>
+                    <select
+                      value={cause}
+                      onChange={(event) => {
+                        setCause(event.target.value);
+                        setError("");
+                      }}
+                    >
+                      <option value="">Select a cause</option>
+                      {CAUSE_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              </section>
             </>
           )}
 

@@ -247,5 +247,4 @@ export const PART_TYPES = [
   { value: "glass", label: "Glass" },
   { value: "paint", label: "Paint" },
   { value: "labour", label: "Labour" },
-  { value: "total", label: "Total / other" },
 ];
