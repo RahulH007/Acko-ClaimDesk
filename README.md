@@ -466,6 +466,20 @@ Content-Type: application/json
 
 `DOCS_PENDING`, `CUSTOMER_CONFIRMATION_PENDING`, `REJECT_RECOMMENDED`, `MANUAL_REVIEW`, `SENIOR_REVIEW`, `FAST_TRACK_APPROVED`, `APPROVED`, `SETTLED`, `REJECTED`, `AUTO_CLOSED`, `WITHDRAWN`.
 
+## Who decides what
+
+| Situation | Decided by | Result |
+|---|---|---|
+| Payout ≤ ₹25,000, network garage, all documents, no flags (R7) | Engine, automatically | `FAST_TRACK_APPROVED` + APPROVED message |
+| Policy inactive or exclusion (R1/R2) | Engine recommends, **ops confirms** | `REJECT_RECOMMENDED`, no customer message until ops rejects with a written reason |
+| Missing documents (R3) | Customer | `DOCS_PENDING`; triage re-runs when they add documents |
+| Theft, total loss, payout > ₹1,00,000 (R4) | Senior ops | `SENIOR_REVIEW` |
+| Early, late, possible duplicate, anything else (R5/R8) | Ops | `MANUAL_REVIEW` |
+| Payout smaller than the no-claim bonus at stake (R6) | Customer | Claim anyway (continues to R7/R8) or withdraw |
+| Payment | Ops | `APPROVED` / `FAST_TRACK_APPROVED` → `SETTLED` |
+
+Every automatic decision is written to the audit log with `actor: engine` and the reasons, shown at the top of the ops claim detail.
+
 ## Level 3 option chosen: none
 
 Level 3 (3A claim-filing assistant or 3B claims reviewer copilot) was not attempted. This submission covers Levels 1 and 2.
