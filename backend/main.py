@@ -284,6 +284,7 @@ def _claim_view(claim: dict) -> dict:
         # what the engine would say today and label it that way.
         "reasons": claim["reasons"] if stored else assessment["reasons"],
         "reasons_source": "engine_at_filing" if stored else "recomputed",
+        "allowed_transitions": OPS_TRANSITIONS.get(claim["status"], []),
         "hours_in_status": _hours_since(
             claim.get("status_updated_at"),
             _now_naive(),
@@ -343,6 +344,25 @@ def get_claims():
     now = _now_naive()
     claims = []
     for c in list_claims():
+        status = c["status"]
+        payout = (
+            c.get("approved_amount_inr")
+            if status in {"APPROVED", "FAST_TRACK_APPROVED", "SETTLED"}
+            else None
+        )
+        if payout is None:
+            payout = c.get("estimated_payable_inr")
+
+        flags = c["flags"]
+        # Seed claims were triaged before ClaimDesk existed and carry neither
+        # flags nor an estimate, so fill both from today's engine.
+        if payout is None or not flags:
+            assessment = _assessment(c)
+            if payout is None:
+                payout = assessment["estimated_payable_inr"]
+            if not flags:
+                flags = assessment["flags"]
+
         claims.append(
             {
                 "claim_id": c["claim_id"],
@@ -353,12 +373,13 @@ def get_claims():
                 "claim_type": c["claim_type"],
                 "incident_date": c["incident_date"],
                 "reported_at": c["reported_at"],
-                "status": c["status"],
+                "status": status,
                 "status_updated_at": c["status_updated_at"],
                 "hours_in_status": _hours_since(c.get("status_updated_at"), now),
-                "flags": c["flags"],
+                "flags": flags,
                 "missing_documents": c["missing_documents"],
-                "estimated_payable_inr": c.get("estimated_payable_inr"),
+                "estimated_payable_inr": payout,
+                "payout_inr": payout,
                 "approved_amount_inr": c.get("approved_amount_inr"),
                 "garage_name": c.get("garage_name"),
                 "garage_network": c.get("garage_network"),
