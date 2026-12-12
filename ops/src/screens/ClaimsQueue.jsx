@@ -11,6 +11,8 @@ import {
   statusCopy,
 } from "../opsCopy";
 
+export const QUEUE_SEARCH_KEY = "claimdesk.ops.queueSearch";
+
 const SORT_OPTIONS = [
   { value: "oldest", label: "Oldest waiting first" },
   { value: "newest", label: "Newest waiting first" },
@@ -53,11 +55,34 @@ export default function ClaimsQueue({ onOpenClaim }) {
     error: "",
     syncedAt: "",
   });
-  const [status, setStatus] = useState("all");
-  const [flag, setFlag] = useState("all");
-  const [needsAction, setNeedsAction] = useState(false);
-  const [sort, setSort] = useState("oldest");
+  // Filters live in the URL (e.g. /?status=MANUAL_REVIEW&sort=payout_high), so
+  // they survive a refresh and coming back from a claim.
+  const initial = new URLSearchParams(window.location.search);
+  const [status, setStatus] = useState(() => initial.get("status") || "all");
+  const [flag, setFlag] = useState(() => initial.get("flag") || "all");
+  const [needsAction, setNeedsAction] = useState(() => initial.get("needs") === "1");
+  const [sort, setSort] = useState(() =>
+    SORT_OPTIONS.some((option) => option.value === initial.get("sort"))
+      ? initial.get("sort")
+      : "oldest"
+  );
   const [refreshKey, setRefreshKey] = useState(0);
+
+  useEffect(() => {
+    const params = new URLSearchParams();
+    if (needsAction) params.set("needs", "1");
+    if (status !== "all") params.set("status", status);
+    if (flag !== "all") params.set("flag", flag);
+    if (sort !== "oldest") params.set("sort", sort);
+    const search = params.toString() ? `?${params}` : "";
+    window.sessionStorage.setItem(QUEUE_SEARCH_KEY, search);
+    if (
+      window.location.pathname === "/" &&
+      window.location.search !== search
+    ) {
+      window.history.replaceState(null, "", `/${search}`);
+    }
+  }, [needsAction, status, flag, sort]);
 
   useEffect(() => {
     const controller = new AbortController();

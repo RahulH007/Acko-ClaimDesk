@@ -1,10 +1,43 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { API_BASE } from "./api";
-import ClaimsQueue from "./screens/ClaimsQueue.jsx";
+import ClaimsQueue, { QUEUE_SEARCH_KEY } from "./screens/ClaimsQueue.jsx";
 import ClaimDetail from "./screens/ClaimDetail.jsx";
 
+// Each screen has its own URL so the browser's Back button, refresh and
+// shared links work:  /  -> queue,  /claims/CL-0115  -> claim detail.
+function viewFromPath(pathname) {
+  const match = pathname.match(/^\/claims\/([^/]+)\/?$/);
+  if (match) {
+    return { name: "detail", claimId: decodeURIComponent(match[1]) };
+  }
+  return { name: "queue", claimId: null };
+}
+
+function pathFromView(view) {
+  return view.name === "detail"
+    ? `/claims/${encodeURIComponent(view.claimId)}`
+    : `/${window.sessionStorage.getItem(QUEUE_SEARCH_KEY) || ""}`;
+}
+
 export default function App() {
-  const [view, setView] = useState({ name: "queue", claimId: null });
+  const [view, setView] = useState(() => viewFromPath(window.location.pathname));
+
+  useEffect(() => {
+    function handlePopState() {
+      setView(viewFromPath(window.location.pathname));
+    }
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  function navigate(nextView) {
+    const path = pathFromView(nextView);
+    if (window.location.pathname + window.location.search !== path) {
+      window.history.pushState(null, "", path);
+    }
+    setView(nextView);
+    window.scrollTo(0, 0);
+  }
 
   return (
     <main className="page">
@@ -23,12 +56,13 @@ export default function App() {
 
       {view.name === "queue" ? (
         <ClaimsQueue
-          onOpenClaim={(claimId) => setView({ name: "detail", claimId })}
+          onOpenClaim={(claimId) => navigate({ name: "detail", claimId })}
         />
       ) : (
         <ClaimDetail
+          key={view.claimId}
           claimId={view.claimId}
-          onBack={() => setView({ name: "queue", claimId: null })}
+          onBack={() => navigate({ name: "queue", claimId: null })}
         />
       )}
 
