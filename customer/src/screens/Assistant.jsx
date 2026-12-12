@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { API_BASE } from "../api";
 import {
+  DOCUMENT_CODES,
   documentCopy,
   formatDate,
   formatInr,
   statusCopy,
 } from "../claimCopy";
 import AgentDraftCard from "./AgentDraftCard.jsx";
+import PdfAttach, { formatFileSize } from "../components/PdfAttach.jsx";
 
 const TOOL_LABELS = {
   lookup_policy: "Checked your policy",
@@ -18,9 +20,23 @@ const TOOL_LABELS = {
 
 let messageSeed = 0;
 
-function newMessage(role, content, toolCalls = []) {
+function newMessage(role, content, toolCalls = [], attachments = []) {
   messageSeed += 1;
-  return { id: `${role}-${messageSeed}`, role, content, toolCalls };
+  return { id: `${role}-${messageSeed}`, role, content, toolCalls, attachments };
+}
+
+let attachmentSeed = 0;
+
+// Attached documents count as submitted even if the model leaves them out.
+function withAttachedDocs(draft, codes) {
+  if (!draft || codes.length === 0) return draft;
+  const current = Array.isArray(draft.documents_submitted)
+    ? draft.documents_submitted
+    : [];
+  return {
+    ...draft,
+    documents_submitted: [...new Set([...current, ...codes])],
+  };
 }
 
 function pretty(value) {
@@ -76,6 +92,18 @@ function ChatTurn({ message }) {
           {fromUser ? "You" : "ClaimDesk assistant"}
         </span>
         <p>{message.content}</p>
+        {message.attachments?.length > 0 && (
+          <ul className="chat-files">
+            {message.attachments.map((file) => (
+              <li key={file.id}>
+                <span aria-hidden="true">📄</span> {file.name}
+                <span className="chat-file-type">
+                  {documentCopy(file.code).label}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
 
       {!fromUser && message.toolCalls.length > 0 && (
@@ -107,6 +135,9 @@ export default function Assistant({
   const [draft, setDraft] = useState(null);
   const [needsConfirmation, setNeedsConfirmation] = useState(false);
   const [filed, setFiled] = useState(null);
+  // Placeholder uploads: only the name, size and document type are kept.
+  const [attachments, setAttachments] = useState([]);
+  const [attachedCodes, setAttachedCodes] = useState([]);
   const inputRef = useRef(null);
   const endRef = useRef(null);
 
@@ -118,18 +149,34 @@ export default function Assistant({
     if (busy || filed) return;
 
     const trimmed = String(text || "").trim();
-    if (!confirmed && !trimmed) return;
+    const sending = confirmed ? [] : attachments;
+    if (!confirmed && !trimmed && sending.length === 0) return;
+    if (sending.some((file) => !file.code)) {
+      setError("Choose a document type for each attached file.");
+      return;
+    }
 
     const history = messages
       .filter((message) => message.role === "user" || message.role === "assistant")
       .map(({ role, content }) => ({ role, content }));
 
+    const attachedLine =
+      sending.length > 0
+        ? `Attached: ${sending
+            .map((file) => `${documentCopy(file.code).label} (${file.name})`)
+            .join(", ")}.`
+        : "";
     const userText = confirmed
       ? "I confirm these details. Please file the claim."
-      : trimmed;
-    const userMessage = newMessage("user", userText);
+      : [trimmed, attachedLine].filter(Boolean).join("\n");
+    const userMessage = newMessage("user", userText, [], sending);
+    const codes = [
+      ...new Set([...attachedCodes, ...sending.map((file) => file.code)]),
+    ];
 
     setMessages((current) => [...current, userMessage]);
+    setAttachedCodes(codes);
+    setAttachments([]);
     setInput("");
     setError("");
     setNotice("");
@@ -143,6 +190,10 @@ export default function Assistant({
           messages: [...history, { role: "user", content: userText }],
           draft: draft || {},
           confirmed,
+          session: {
+            policy_no: policy.policy_no,
+            reg_no: policy.vehicle?.reg_no || "",
+          },
         }),
       });
 
@@ -171,8 +222,10 @@ export default function Assistant({
         ),
       ]);
 
-      const nextDraft =
-        body.draft && typeof body.draft === "object" ? body.draft : null;
+      const nextDraft = withAttachedDocs(
+        body.draft && typeof body.draft === "object" ? body.draft : null,
+        codes
+      );
       setDraft(nextDraft);
       setNeedsConfirmation(Boolean(body.needs_confirmation));
 
@@ -211,6 +264,30 @@ export default function Assistant({
       runTurn({ text: input });
     }
   }
+
+  function addAttachment(file) {
+    attachmentSeed += 1;
+    setError("");
+    setAttachments((current) => [
+      ...current,
+      { ...file, id: `file-${attachmentSeed}`, code: "" },
+    ]);
+  }
+
+  function setAttachmentCode(id, code) {
+    setError("");
+    setAttachments((current) =>
+      current.map((file) => (file.id === id ? { ...file, code } : file))
+    );
+  }
+
+  function removeAttachment(id) {
+    setAttachments((current) => current.filter((file) => file.id !== id));
+  }
+
+  const untypedAttachment = attachments.some((file) => !file.code);
+  const canSend =
+    !busy && (input.trim() || attachments.length > 0) && !untypedAttachment;
 
   function useExample(text) {
     setInput(text);
@@ -266,7 +343,7 @@ export default function Assistant({
                     type="button"
                     onClick={() =>
                       useExample(
-                        `Last night someone hit my car's rear bumper in the parking lot, policy ${policy.policy_no}.`
+                        `Last night someone hit my car's rear bumper in the parking lot.`
                       )
                     }
                   >
@@ -276,7 +353,7 @@ export default function Assistant({
                     type="button"
                     onClick={() =>
                       useExample(
-                        `Someone broke my car window while it was parked. My policy is ${policy.policy_no}.`
+                        `Someone broke my car window while it was parked.`
                       )
                     }
                   >
@@ -286,7 +363,7 @@ export default function Assistant({
                     type="button"
                     onClick={() =>
                       useExample(
-                        `My car was damaged in heavy rain and flooding. My policy is ${policy.policy_no}.`
+                        `My car was damaged in heavy rain and flooding.`
                       )
                     }
                   >
@@ -401,6 +478,50 @@ export default function Assistant({
 
           {!filed && (
             <form className="chat-composer" onSubmit={handleSubmit}>
+              <div className="chat-attachments">
+                {attachments.map((file) => (
+                  <span key={file.id} className="file-chip">
+                    <span aria-hidden="true">📄</span>
+                    <span className="file-chip-name">{file.name}</span>
+                    <span className="file-chip-size">
+                      {formatFileSize(file.size)}
+                    </span>
+                    <select
+                      aria-label={`Document type for ${file.name}`}
+                      value={file.code}
+                      onChange={(event) =>
+                        setAttachmentCode(file.id, event.target.value)
+                      }
+                    >
+                      <option value="">Choose type…</option>
+                      {DOCUMENT_CODES.map((code) => (
+                        <option key={code} value={code}>
+                          {documentCopy(code).label}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="file-chip-remove"
+                      aria-label={`Remove ${file.name}`}
+                      onClick={() => removeAttachment(file.id)}
+                    >
+                      ✕
+                    </button>
+                  </span>
+                ))}
+                <div className="chat-attach-row">
+                  <PdfAttach
+                    label="📎 Attach PDF"
+                    multiple
+                    disabled={busy}
+                    onFile={addAttachment}
+                  />
+                  <span className="prototype-note">
+                    Prototype: files aren't uploaded yet.
+                  </span>
+                </div>
+              </div>
               <label className="sr-only" htmlFor="assistant-input">
                 Describe what happened
               </label>
@@ -415,12 +536,12 @@ export default function Assistant({
                 }}
                 onKeyDown={handleKeyDown}
                 disabled={busy}
-                placeholder="For example: Last night someone hit my rear bumper in the parking lot. My policy is MP-1001."
+                placeholder="For example: Last night someone hit my rear bumper in the parking lot."
               />
               <button
                 type="submit"
                 className="primary"
-                disabled={busy || !input.trim()}
+                disabled={!canSend}
               >
                 {busy ? "Checking…" : "Send"}
               </button>

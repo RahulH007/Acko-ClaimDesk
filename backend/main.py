@@ -581,8 +581,24 @@ def agent_chat(body: dict):
             detail="draft is required when confirmed is true.",
         )
 
+    session = body.get("session")
+    if (
+        not isinstance(session, dict)
+        or not str(session.get("policy_no") or "").strip()
+        or not str(session.get("reg_no") or "").strip()
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="session with policy_no and reg_no is required.",
+        )
+    session_policy_no = str(session["policy_no"]).strip().upper()
+    if draft:
+        draft = {**draft, "policy_no": session_policy_no}
+
     try:
-        result = run_agent(messages, confirmed=confirmed, draft=draft)
+        result = run_agent(
+            messages, confirmed=confirmed, draft=draft, session=session
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception:
@@ -606,6 +622,8 @@ def agent_chat(body: dict):
     pending_draft = result.get("draft")
     if not isinstance(pending_draft, dict):
         pending_draft = draft
+    if isinstance(pending_draft, dict):
+        pending_draft = {**pending_draft, "policy_no": session_policy_no}
 
     return {
         "reply": result["reply"],

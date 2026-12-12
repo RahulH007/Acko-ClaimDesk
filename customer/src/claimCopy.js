@@ -243,6 +243,8 @@ const DOCUMENT_COPY = {
   },
 };
 
+export const DOCUMENT_CODES = Object.keys(DOCUMENT_COPY);
+
 export function documentCopy(code) {
   return (
     DOCUMENT_COPY[code] || {

@@ -282,6 +282,13 @@ export default function AgentDraftCard({ policy, draft, busy, onConfirm }) {
         {preview.state === "error" && (
           <p className="error">{preview.error}</p>
         )}
+        {garage?.network && normalised.claim_type !== "theft" && (
+          <p className="draft-cashless-note">
+            Cashless garage: add rough repair costs to see an approximate
+            payout. The final amount depends on the estimate your garage sends
+            to ACKO.
+          </p>
+        )}
       </div>
 
       {preview.state === "ready" && payout === 0 && (

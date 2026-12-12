@@ -54,9 +54,9 @@ Today is {TODAY} ({TODAY_LABEL}). Use this as the current date.
 
 Rules:
 1. Never guess or invent the policy number, vehicle registration, incident date, garage, repair amount or declarations. If something is missing or unclear, ask the customer for it.
-2. Ask one question at a time. Never ask for several new details in one reply.
+2. Ask one question at a time. End every reply with exactly one question.
 3. Whenever the customer gives an incident date, confirm it back before you use it, for example: "so this was on 11 Dec?".
-4. Call lookup_policy with the policy number and registration before you use any policy data. The backend blocks every other policy tool until that lookup succeeds.
+4. The customer is logged in. The backend verifies their policy before the chat starts and tells you its details in a system note. Never ask for the policy number or vehicle registration, and use only that policy in every claim draft.
 5. Use list_garages to offer real garages and let the customer choose one. Never invent a garage id.
 6. Use required_documents to say which documents the claim type needs. Never invent a document requirement.
 7. Use preview_claim to check a complete draft. It saves nothing.
@@ -68,6 +68,8 @@ Rules:
 13. If a tool fails, say in plain English what you still need from the customer. Never mention technical errors, stack traces or internal messages.
 14. If the car was parked and unoccupied, there was no driver. Leave driver_had_valid_licence out or set it to true; set it to false only when an unlicensed person was driving.
 15. When preview_claim returns an estimated payout, quote that number. Never calculate your own payout.
+16. Documents listed in a customer's "Attached: …" line count as submitted. Include their codes in documents_submitted and never ask for them again.
+17. If the chosen garage is cashless (network: true in list_garages), don't ask for a repair estimate document; the garage sends it to ACKO. You may ask for rough repair costs to show an approximate payout from preview_claim. Say the payout is approximate and that the final amount depends on the garage's estimate. Never add REPAIR_ESTIMATE to documents_submitted for this.
 """
 
 CONFIRM_REPLY = (
@@ -78,6 +80,9 @@ DONE_REPLY = "I've finished checking the details."
 UNAVAILABLE_REPLY = (
     "I couldn't reach the claims service just now. Please try again in a moment."
 )
+SESSION_REPLY = (
+    "We couldn't confirm your policy just now. Please log in again and retry."
+)
 INCOMPLETE_REPLY = (
     "I couldn't finish that in one go. Please check the details and try again."
 )
@@ -87,6 +92,7 @@ def run_agent(
     messages: list[dict[str, Any]],
     confirmed: bool = False,
     draft: dict[str, Any] | None = None,
+    session: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run one assisted turn and return the reply plus the full tool trace.
 
@@ -123,6 +129,40 @@ def run_agent(
     filed: dict[str, Any] | None = None
     tool_calls_made = 0
 
+    # The customer is logged in: verify their policy server-side every turn,
+    # so the model never has to ask for it and cannot skip the check.
+    session_policy: str | None = None
+    if session:
+        lookup = _execute_tool(
+            "lookup_policy",
+            {
+                "policy_no": str(session.get("policy_no") or "").strip(),
+                "reg_no": str(session.get("reg_no") or "").strip(),
+            },
+            verified,
+            confirmed,
+        )
+        policy = (lookup["output"] or {}).get("policy")
+        if lookup["output"].get("error") or not isinstance(policy, dict):
+            return _result("error", SESSION_REPLY, conversation, usage, filed)
+        session_policy = policy["policy_no"]
+        vehicle = policy.get("vehicle") or {}
+        conversation.insert(
+            1,
+            {
+                "role": "system",
+                "content": (
+                    "The customer is logged in and their policy is already "
+                    f"verified: policy {policy['policy_no']}, registration "
+                    f"{vehicle.get('reg_no')}, car {vehicle.get('make_model')}, "
+                    f"holder {policy.get('holder_first_name')}, city "
+                    f"{policy.get('city')}. Use policy_no {policy['policy_no']} "
+                    "in every draft. Do not call lookup_policy and never ask "
+                    "for the policy number or registration."
+                ),
+            },
+        )
+
     for _ in range(MAX_TURNS):
         try:
             reply = llm.chat(conversation, agent_tools.TOOL_SCHEMAS)
@@ -157,6 +197,11 @@ def run_agent(
                 conversation.append(_tool_message(call, index, output))
                 continue
 
+            if session_policy and name in POLICY_BOUND_TOOLS:
+                # Lock the chat to the logged-in policy.
+                call_draft = _draft_from_args(args)
+                if call_draft is not None:
+                    args = {"draft": {**call_draft, "policy_no": session_policy}}
             outcome = _execute_tool(name, args, verified, confirmed, confirmed_draft)
             conversation.append(_tool_message(call, index, outcome["output"]))
 

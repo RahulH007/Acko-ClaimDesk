@@ -10,6 +10,7 @@ import {
   todayISO,
 } from "../claimCopy";
 import EstimatePreview from "./EstimatePreview.jsx";
+import PdfAttach, { formatFileSize } from "../components/PdfAttach.jsx";
 
 const STEP_TITLES = ["What happened", "Choose a garage", "Documents & estimate"];
 
@@ -68,6 +69,8 @@ export default function FileClaim({ policy, onCancel, onFiled }) {
   const [garageId, setGarageId] = useState("");
   const [garages, setGarages] = useState({ state: "loading", items: [] });
   const [selectedDocs, setSelectedDocs] = useState([]);
+  // Placeholder uploads: { [code]: { name, size } }. Contents never leave the browser.
+  const [uploads, setUploads] = useState({});
   const [estimate, setEstimate] = useState([emptyLine()]);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -79,6 +82,9 @@ export default function FileClaim({ policy, onCancel, onFiled }) {
 
   const maxDate = todayISO();
   const requiredDocs = REQUIRED_DOCUMENTS[claimType] || [];
+  const selectedGarage = garages.items.find(
+    (garage) => garage.garage_id === garageId
+  );
   const estimateTotal = estimate.reduce(
     (sum, line) => sum + (Number(line.amount_inr) || 0),
     0
@@ -214,11 +220,33 @@ export default function FileClaim({ policy, onCancel, onFiled }) {
 
   function toggleDoc(code) {
     setError("");
+    if (selectedDocs.includes(code)) removeUpload(code);
     setSelectedDocs((selected) =>
       selected.includes(code)
         ? selected.filter((item) => item !== code)
         : [...selected, code]
     );
+  }
+
+  function addUpload(code, file) {
+    setError("");
+    setUploads((current) => ({ ...current, [code]: file }));
+    setSelectedDocs((selected) =>
+      selected.includes(code) ? selected : [...selected, code]
+    );
+  }
+
+  function removeUpload(code) {
+    setUploads((current) => {
+      const next = { ...current };
+      delete next[code];
+      return next;
+    });
+  }
+
+  function clearUpload(code) {
+    removeUpload(code);
+    setSelectedDocs((selected) => selected.filter((item) => item !== code));
   }
 
   function updateLine(key, changes) {
@@ -534,21 +562,52 @@ export default function FileClaim({ policy, onCancel, onFiled }) {
                 <div className="doc-list">
                   {requiredDocs.map((code) => {
                     const doc = documentCopy(code);
+                    const upload = uploads[code];
                     return (
-                      <label key={code} className="doc-row">
-                        <input
-                          type="checkbox"
-                          checked={selectedDocs.includes(code)}
-                          onChange={() => toggleDoc(code)}
-                        />
-                        <span>
-                          <strong>{doc.label}</strong>
-                          {doc.hint && <span>{doc.hint}</span>}
-                        </span>
-                      </label>
+                      <div key={code} className="doc-item">
+                        <label className="doc-row">
+                          <input
+                            type="checkbox"
+                            checked={selectedDocs.includes(code)}
+                            onChange={() => toggleDoc(code)}
+                          />
+                          <span>
+                            <strong>{doc.label}</strong>
+                            {doc.hint && <span>{doc.hint}</span>}
+                          </span>
+                        </label>
+                        <div className="doc-upload">
+                          {upload ? (
+                            <span className="file-chip">
+                              <span aria-hidden="true">📄</span>
+                              <span className="file-chip-name">{upload.name}</span>
+                              <span className="file-chip-size">
+                                {formatFileSize(upload.size)}
+                              </span>
+                              <button
+                                type="button"
+                                className="file-chip-remove"
+                                aria-label={`Remove ${upload.name}`}
+                                onClick={() => clearUpload(code)}
+                              >
+                                ✕
+                              </button>
+                            </span>
+                          ) : (
+                            <PdfAttach
+                              label="Upload PDF"
+                              onFile={(file) => addUpload(code, file)}
+                            />
+                          )}
+                        </div>
+                      </div>
                     );
                   })}
                 </div>
+                <p className="prototype-note">
+                  Prototype: files aren't uploaded yet. Choosing a PDF only
+                  marks the document as provided.
+                </p>
               </div>
 
               <div className="step-block">
@@ -562,6 +621,19 @@ export default function FileClaim({ policy, onCancel, onFiled }) {
                     Theft claims are settled at the car's insured value, so
                     estimate lines are optional here.
                   </p>
+                )}
+                {claimType !== "theft" && selectedGarage?.network && (
+                  <div className="cashless-note" role="note">
+                    <strong>Cashless garage: a rough estimate is fine</strong>
+                    <p>
+                      {selectedGarage.name} sends the final repair estimate to
+                      ACKO directly, so you don't need to upload one. If you'd
+                      like to see roughly how much you can claim, add
+                      approximate repair costs below. We'll use them only to
+                      show an estimated payout. The final amount is based on
+                      your garage's estimate.
+                    </p>
+                  </div>
                 )}
 
                 <div className="estimate-lines">

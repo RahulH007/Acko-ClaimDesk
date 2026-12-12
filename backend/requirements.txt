@@ -1,2 +1,4 @@
-fastapi>=0.115,<1.0
-uvicorn[standard]>=0.30,<1.0
+# ClaimDesk backend — Python 3.11+.
+# Tested with the exact versions below; the agent uses only the standard library.
+fastapi==0.168.0
+uvicorn[standard]==0.56.0
