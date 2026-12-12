@@ -647,7 +647,7 @@ Hard rules live in `backend/agent.py`, not only in the prompt:
 - The assistant has no database access of its own; it acts only through the five exposed tools. The Level 2 engine stays pure and makes no LLM calls.
 - If the assistant is unsure or a tool fails, it asks the customer for the missing detail instead of guessing; it never approves money or rejects a claim.
 
-## What's done, what isn't
+## What's done
 
 - [x] **Level 1** — Separate customer (`:3000`) and ops (`:3001`) React apps sharing one FastAPI/SQLite backend. Policy lookup, claim filing wizard, live payout preview, customer tracking, customer notification inbox with read state, ops queue with filters/sorting/overdue highlighting, claim detail, status transitions, notes, audit trail, outbox, persistence and reset.
 - [x] **Level 2** — Document checks, depreciation, zero-dep limit, deductible and IDV cap, all B2 flags, triage R1–R8 including NCB advisory, outbox notifications (including seeded messages for the 13 demo claims), and the S1–S3 SLA job via `POST /api/admin/run-sla`. The provided checker scores **7/7** on the practice claims.
