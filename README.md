@@ -490,10 +490,4 @@ Level 3 (3A claim-filing assistant or 3B claims reviewer copilot) was not attemp
 - [x] **Level 2** — Document checks, depreciation, zero-dep limit, deductible and IDV cap, all B2 flags, triage R1–R8 including NCB advisory, outbox notifications, and the S1–S3 SLA job via `POST /api/admin/run-sla`.
 - [ ] **Level 3** — not built.
 
-Known gaps and deliberate choices:
 
-- The SLA job is exposed on demand via `POST /api/admin/run-sla`; no background scheduler is running it automatically.
-- Notifications are written to the `outbox` table only; no real email or SMS is sent.
-- Ops can approve, reject, request documents and settle. Terminal claims (`SETTLED`, `REJECTED`, `AUTO_CLOSED`, `WITHDRAWN`) have no further actions.
-- Seed claims are historical: where stored flags or payouts are missing, the API fills them from the current engine and labels recalculated reasons as `recomputed`.
-- The app has no authentication; the demo uses policy lookup with policy number and registration.
