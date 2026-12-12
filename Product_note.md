@@ -59,3 +59,4 @@ Most important: **the engine-decision box**, which shows which rule fired and wh
 2. **Zero-dep counts approved claims in the current policy year.** A claim counts toward the 2-claim limit only if it was approved or settled and happened during this policy year. The new claim isn't counted.
 3. **Days are counted by date, not time.** "Late" and "early" use calendar dates. A claim exactly 3 days from another one counts as a possible duplicate
 4.  Amounts are rounded to the nearest rupee (.5 rounds up).
+5. All the customers making claims are already in the Database.
