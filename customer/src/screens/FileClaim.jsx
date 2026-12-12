@@ -467,7 +467,7 @@ export default function FileClaim({ policy, onCancel, onFiled }) {
           {step === 2 && (
             <>
               <p className="step-note">
-                Network garages are cashless — the repair is settled directly
+                Network garages are cashless, the repair is settled directly
                 with us. At other garages you pay first and claim a
                 reimbursement.
               </p>

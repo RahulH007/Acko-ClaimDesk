@@ -27,7 +27,7 @@ export default function EstimatePreview({ preview }) {
       <div className="preview-head">
         <p className="card-label">Live estimate</p>
         <h2>
-          You'll get about
+          You'll get about 
           <span>{data ? formatInr(payout) : "—"}</span>
         </h2>
         {preview.state === "loading" && (
